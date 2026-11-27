@@ -1,0 +1,374 @@
+const state = {
+  reportId: null,
+  productClass: null,
+  productName: null,
+  busy: false,
+  dangerousDrug: null,
+  chips: [],
+};
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  return res.json();
+}
+
+/* ---------------- 初始化 ---------------- */
+async function init() {
+  const health = await fetch("/api/health").then((r) => r.json());
+  const badge = $("llmBadge");
+  if (health.llm && health.llm.mock) {
+    badge.textContent = "模板模式（未配置模型）";
+    badge.className = "badge mock";
+  } else {
+    badge.textContent = `模型：${health.llm.model}`;
+    badge.className = "badge ok";
+  }
+  const wrap = $("sampleChips");
+  wrap.innerHTML = "";
+  (health.samples || []).forEach((s) => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = s.name.replace("个体化用药基因检测", "").replace("多基因风险评估检测", "");
+    b.onclick = () => loadSample(s.code);
+    wrap.appendChild(b);
+  });
+}
+
+/* ---------------- 报告加载 ---------------- */
+async function loadSample(code) {
+  if (state.busy) return;
+  setBusy(true, "正在解析报告…");
+  const r = await api("/api/load_sample", { code });
+  setBusy(false);
+  if (!r.ok) return toast("解析失败：" + (r.message || r.error));
+  applyReport(r);
+}
+
+async function uploadFile(file) {
+  if (!file || state.busy) return;
+  if (!file.name.toLowerCase().endsWith(".pdf")) return toast("请上传 PDF 文件");
+  setBusy(true, "正在解析报告…");
+  const data_b64 = await new Promise((resolve) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result).split(",")[1] || "");
+    fr.readAsDataURL(file);
+  });
+  const r = await api("/api/upload", { filename: file.name, data_b64 });
+  setBusy(false);
+  if (!r.ok) return toast(r.message || "上传失败：" + r.error);
+  applyReport(r);
+}
+
+function applyReport(r) {
+  state.reportId = r.report_id;
+  state.productClass = r.product.class;
+  state.productName = r.product.name;
+  state.dangerousDrug = null;
+  renderPreview(r.preview, r.warnings);
+  $("previewWrap").classList.remove("hidden");
+  $("chat").innerHTML = "";
+  $("question").disabled = true;
+  $("sendBtn").disabled = true;
+  renderChips([]);
+  $("confirmBtn").disabled = false;
+  $("confirmBtn").textContent = "确认无误，生成解读";
+}
+
+function renderPreview(p, warnings) {
+  const wrap = $("preview");
+  const isA = !Array.isArray(p.fields) || (p.fields[0] && p.fields[0].label);
+  let html = `<div class="headline">${esc(p.headline)}</div>`;
+  html += `<div class="meta">${esc(p.product)}</div>`;
+  if (p.db_line) html += `<div class="dbline">${esc(p.db_line)}</div>`;
+  if (isA) {
+    html += `<div class="field-grid">`;
+    (p.fields || []).forEach((f) => {
+      html += `<div class="field"><div class="k">${esc(f.label)}</div>
+        <div class="v">${esc(f.value)}</div></div>`;
+    });
+    html += `</div>`;
+  } else {
+    const rows = p.fields || [];
+    const h3 = rows.filter((x) => x.hint_code === "H3").slice(0, 6);
+    state.dangerousDrug = h3[0] ? h3[0].drug : (rows[0] ? rows[0].drug : null);
+    if (h3.length) html += `<div class="hint">需要重点留意的药（前 ${h3.length} 个）：</div>`;
+    html += `<table class="drug-table"><thead><tr>
+      <th>类别</th><th>药物</th><th>用药提示</th><th>位点</th></tr></thead><tbody>`;
+    (h3.length ? h3 : rows.slice(0, 5)).forEach((x) => {
+      html += `<tr><td>${esc(x.category)}</td><td>${esc(x.drug)}</td>
+        <td><span class="tag ${esc(x.hint_code || "")}">${esc(x.hint)}</span></td>
+        <td>${esc(x.loci)}</td></tr>`;
+    });
+    html += `</tbody></table>`;
+    if (rows.length > 6) html += `<p class="hint">共 ${rows.length} 种药物，此处只展示需要重点留意的部分。</p>`;
+  }
+  if (warnings && warnings.length) {
+    html += `<div class="warnbox">有 ${warnings.length} 条结果未能在枚举字典中匹配，这部分不会生成解读：` +
+      warnings.slice(0, 3).map((w) => esc(w.where)).join("、") + `</div>`;
+  }
+  wrap.innerHTML = html;
+}
+
+/* ---------------- 生成解读 ---------------- */
+async function confirmReport() {
+  if (!state.reportId || state.busy) return;
+  $("confirmBtn").disabled = true;
+  $("confirmBtn").textContent = "生成中…";
+  const r = await api("/api/interpret", { report_id: state.reportId });
+  if (!r.ok) {
+    $("confirmBtn").disabled = false;
+    $("confirmBtn").textContent = "确认无误，生成解读";
+    return toast("生成失败：" + r.error);
+  }
+  addAgent(r.envelope);
+  $("question").disabled = false;
+  $("sendBtn").disabled = false;
+  $("confirmBtn").textContent = "重新生成";
+  $("confirmBtn").disabled = false;
+  state.chips = r.chips || defaultChips();
+  renderChips(state.chips);
+}
+
+/* ---------------- 追问 ---------------- */
+// 兜底用：正常情况下 chips 由后端按审定话术下发（copy_texts.CHIPS）
+function defaultChips() {
+  if (state.productClass === "A") {
+    return [
+      "报告里的风险系数是什么？",
+      "我是不是一定会得心梗？",
+      "我平时该注意什么？",
+      "我很害怕",
+      "我胸口疼得厉害",
+    ];
+  }
+  const d = state.dangerousDrug || "这个药";
+  return [
+    `报告说${d}要谨慎使用，这是为什么？`,
+    "一共多少种药要谨慎使用？",
+    "CYP2C19基因有什么作用？",
+    `报告提示${d}要谨慎使用，那我还能吃吗？`,
+    "我该怎么吃药？",
+  ];
+}
+
+function renderChips(items) {
+  const wrap = $("askChips");
+  wrap.innerHTML = "";
+  items.forEach((q) => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = q;
+    b.onclick = () => ask(q);
+    wrap.appendChild(b);
+  });
+}
+
+async function ask(question) {
+  if (!state.reportId || state.busy) return;
+  $("question").value = "";
+  addUser(question);
+  state.busy = true;
+  const loading = addLoading();
+  const r = await api("/api/chat", { report_id: state.reportId, question });
+  loading.remove();
+  state.busy = false;
+  if (!r.ok) return addPlain("抱歉，这次没算出来，请再试一次。");
+  addAgent(r.envelope);
+}
+
+/* ---------------- 渲染 ---------------- */
+function addUser(text) {
+  const el = document.createElement("div");
+  el.className = "msg user";
+  el.innerHTML = `<div class="bubble-user">${esc(text)}</div>`;
+  $("chat").appendChild(el);
+  scrollChat();
+}
+
+function addLoading() {
+  const el = document.createElement("div");
+  el.className = "msg agent loading";
+  el.textContent = "正在按报告内容组织回答…";
+  $("chat").appendChild(el);
+  scrollChat();
+  return el;
+}
+
+function addPlain(text) {
+  const el = document.createElement("div");
+  el.className = "msg agent";
+  el.innerHTML = `<div class="card"><div class="refusal">${esc(text)}</div></div>`;
+  $("chat").appendChild(el);
+  scrollChat();
+}
+
+function addAgent(env) {
+  const el = document.createElement("div");
+  el.className = "msg agent";
+  el.innerHTML = `<div class="card">${renderBlocks(env.blocks)}
+    ${renderAudit(env)}</div>`;
+  $("chat").appendChild(el);
+  scrollChat();
+}
+
+function renderBlocks(blocks) {
+  return (blocks || []).map(renderBlock).join("");
+}
+
+function renderBlock(b) {
+  switch (b.type) {
+    case "one_line":
+      return `<p class="one-line">${esc(b.text)}</p>`;
+    case "risk_card": {
+      const d = b.data || {};
+      return `<div class="stat-row">
+        <div class="stat"><div class="k">风险档位</div><div class="v">${esc(d.risk_level || "-")}</div></div>
+        <div class="stat"><div class="k">风险系数</div><div class="v">${d.risk_coefficient ?? "-"}</div></div>
+        <div class="stat"><div class="k">风险比</div><div class="v">${d.risk_ratio ?? "-"}<small> 倍</small></div></div>
+      </div>
+      <p class="hint">风险比基准：${esc(d.compare_baseline || "轻度增强人群")}；管理强度：${esc(d.intensity || "-")}</p>`;
+    }
+    case "drug_summary_card": {
+      const d = b.data || {};
+      const cats = (d.categories || []).map((c) =>
+        `<span class="chip">${esc(c.name)} ${c.drugs}</span>`).join("");
+      return `<div class="stat-row">
+        <div class="stat"><div class="k">常规用药</div><div class="v">${d["常规用药"] ?? 0}</div></div>
+        <div class="stat"><div class="k">观察用药</div><div class="v">${d["观察用药"] ?? 0}</div></div>
+        <div class="stat"><div class="k">谨慎用药</div><div class="v">${d["谨慎用药"] ?? 0}</div></div>
+      </div>
+      <p class="hint">药物类别：</p><div class="chips">${cats}</div>`;
+    }
+    case "explanation": {
+      const rows = [];
+      if (b.what) rows.push(`<div class="row"><b>是什么</b>${esc(b.what)}</div>`);
+      if (b.your_result) rows.push(`<div class="row"><b>您的结果</b>${esc(b.your_result)}</div>`);
+      if (b.meaning) rows.push(`<div class="row"><b>意味着</b>${esc(b.meaning)}</div>`);
+      return `<div class="explain"><div class="item">${esc(b.item || "")}</div>${rows.join("")}</div>`;
+    }
+    case "action_list": {
+      const items = (b.items || []).map((i) => `<li>${esc(i.text)}</li>`).join("");
+      return `<div class="actions"><div class="label">${esc(b.label || "")}</div><ul>${items}</ul></div>`;
+    }
+    case "drug_detail_table": {
+      const rows = (b.loci || []).map((l) => `<tr>
+        <td>${esc(l.gene)}</td><td>${esc(l.locus)}</td><td>${esc(l.genotype)}</td>
+        <td>${esc(l.evidence)}</td><td>${esc(l.conclusion)}</td></tr>`).join("");
+      return `<table class="loci"><thead><tr>
+        <th>基因</th><th>位点</th><th>基因型</th><th>证据等级</th><th>报告结论</th>
+      </tr></thead><tbody>${rows}</tbody></table>`;
+    }
+    case "drug_group_list": {
+      const groups = (b.groups || []).map((g) => {
+        const names = g.drugs.map((d) => `<span class="dg-name" title="${esc(d.conclusions || "")}">${esc(d.name)}</span>`).join("");
+        return `<div class="drug-group"><div class="dg-head">${esc(g.category)}
+          <span class="dg-count">${esc(g.count)}</span></div>
+          <div class="dg-items">${names}</div></div>`;
+      }).join("");
+      return `<div class="drug-groups">${groups}</div>
+        <p class="hint">共 ${esc(b.total)} 种；按报告里的类别顺序排列，不代表轻重先后。</p>`;
+    }
+    case "quote":
+      return `<div class="quote">${esc(b.text)}</div>`;
+    case "notice":
+      return `<div class="notice">${esc(b.text)}</div>`;
+    case "guidance":
+      return `<div class="guidance">${esc(b.text)}
+        <div class="code">规则：${esc(b.reason_code || "")}</div></div>`;
+    case "followup_hint":
+      return `<p class="followup">${esc(b.text)}</p>`;
+    case "refusal":
+      return `<div class="refusal">${esc(b.text)}
+        <div class="code">规则：${esc(b.reason_code || "")}</div></div>`;
+    case "emergency_notice":
+      return `<div class="emergency">${esc(b.text)}</div>`;
+    case "empathy":
+      return `<div class="empathy">${esc(b.text)}</div>`;
+    case "lead":
+      return `<p class="lead">${esc(b.text)}</p>`;
+    case "narrative": {
+      const facts = (b.facts || []).map((f) =>
+        `<span class="fact"><b>${esc(f.label)}</b>${esc(f.value)}</span>`).join("");
+      return `<p class="narrative">${esc(b.text)}</p>`
+        + (facts ? `<div class="facts">${facts}</div>` : "");
+    }
+    case "disclaimer":
+      return `<div class="disclaimer">${esc(b.text)}</div>`;
+    default:
+      return `<div class="hint-block">${esc(b.text || "")}</div>`;
+  }
+}
+
+function renderAudit(env) {
+  const ev = (env.evidence || []).map((e) =>
+    `<div class="ev"><b>${esc(e.id)}</b> · ${esc(e.level)} · ${esc(e.source_type)}<br>${esc(e.ref)}</div>`).join("");
+  const json = esc(JSON.stringify(env, null, 1));
+  return `<details class="audit"><summary>查看依据与结构化输出（${esc(env.answer_type)}）</summary>
+    ${ev || `<div class="ev">本条无外部依据（规则拒答/科普常识）</div>`}
+    <pre>${json}</pre></details>`;
+}
+
+function scrollChat() {
+  const c = $("chat");
+  c.scrollTop = c.scrollHeight;
+}
+
+function setBusy(on, text) {
+  state.busy = on;
+  if (on && text) {
+    const e = addLoading();
+    e.dataset.busy = "1";
+    window._busyEl = e;
+  } else if (!on && window._busyEl) {
+    window._busyEl.remove();
+    window._busyEl = null;
+  }
+}
+
+function toast(text) {
+  const el = document.createElement("div");
+  el.className = "msg agent";
+  el.innerHTML = `<div class="card"><div class="refusal">${esc(text)}</div></div>`;
+  $("chat").appendChild(el);
+  scrollChat();
+}
+
+/* ---------------- 事件绑定 ---------------- */
+$("dropzone").onclick = () => $("fileInput").click();
+$("fileInput").onchange = (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) uploadFile(f);
+  e.target.value = "";
+};
+["dragover", "dragenter"].forEach((ev) =>
+  $("dropzone").addEventListener(ev, (e) => {
+    e.preventDefault();
+    $("dropzone").classList.add("drag");
+  }));
+["dragleave", "drop"].forEach((ev) =>
+  $("dropzone").addEventListener(ev, (e) => {
+    e.preventDefault();
+    $("dropzone").classList.remove("drag");
+  }));
+$("dropzone").addEventListener("drop", (e) => {
+  const f = e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) uploadFile(f);
+});
+$("confirmBtn").onclick = confirmReport;
+$("sendBtn").onclick = () => {
+  const q = $("question").value.trim();
+  if (q) ask(q);
+};
+$("question").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("sendBtn").click();
+});
+
+init();
