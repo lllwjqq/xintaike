@@ -172,9 +172,17 @@ def _header_cols(grid):
                     cols["evidence"] = i
                 elif "用药建议" in cell:
                     cols["advice"] = i
-                elif "代谢" in cell or "疗效" in cell:
+                elif any(k in cell for k in ("代谢", "疗效", "不良反应", "表型",
+                                             "结果", "结论", "反应")):
                     cols["conclusion"] = i
             if {"gene", "locus", "advice"} <= set(cols):
+                if "conclusion" not in cols:
+                    # 位置兜底：基因型与用药建议之间、未被占用的那一列
+                    used = set(cols.values())
+                    lo = cols.get("genotype", -1) + 1
+                    cand = [i for i in range(lo, cols["advice"]) if i not in used]
+                    if cand:
+                        cols["conclusion"] = cand[0]
                 return cols
     return None
 
