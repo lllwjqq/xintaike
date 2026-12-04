@@ -47,10 +47,11 @@ def find_sample(code):
     return None
 
 
-def load_report(ir, name):
+def load_report(ir, name, pdf_path=None):
     rid = uuid.uuid4().hex[:12]
     with LOCK:
-        REPORTS[rid] = {"ir": ir, "name": name, "session": conversation.new_session()}
+        REPORTS[rid] = {"ir": ir, "name": name, "pdf": str(pdf_path) if pdf_path else None,
+                        "session": conversation.new_session()}
     return rid
 
 
@@ -96,6 +97,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_file(STATIC / "index.html", "text/html; charset=utf-8")
         elif p.startswith("/static/"):
             self.send_file(STATIC / p[len("/static/"):])
+        elif p == "/api/report_pdf":
+            return self.handle_report_pdf()
         elif p == "/api/health":
             self.send_json({"ok": True, "llm": llm.status(),
                             "db": _db_stats(),
@@ -129,7 +132,7 @@ class Handler(BaseHTTPRequestHandler):
         ir = pdf_parse.parse_report(path)
         if not ir.get("ok"):
             return self.send_json({"ok": False, "error": ir.get("error")}, 400)
-        rid = load_report(ir, path.name)
+        rid = load_report(ir, path.name, path)
         self.send_json({"ok": True, "report_id": rid, "preview": ir["preview"],
                         "product": ir["product"], "warnings": ir["warnings"],
                         "stats": _stats(ir)})
@@ -150,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": False, "error": ir.get("error"),
                                    "message": ir.get("message")}, 400)
         ir["file"] = name
-        rid = load_report(ir, name)
+        rid = load_report(ir, name, path)
         self.send_json({"ok": True, "report_id": rid, "preview": ir["preview"],
                         "product": ir["product"], "warnings": ir["warnings"],
                         "stats": _stats(ir)})
@@ -161,9 +164,28 @@ class Handler(BaseHTTPRequestHandler):
         if not rec:
             return self.send_json({"ok": False, "error": "REPORT_NOT_FOUND"}, 404)
         env = conversation.with_opening(engine.interpret(rec["ir"]), rec["ir"])
+        env = engine.enrich_evidence(env, rec["ir"])
         env["trace"]["llm"] = llm.status()
         self.send_json({"ok": True, "envelope": env,
                         "chips": engine.chips_for(rec["ir"])})
+
+    def handle_report_pdf(self):
+        """返回报告 PDF；带 anchors 时生成"已高亮依据"的副本，便于在长页面定位。"""
+        from urllib.parse import parse_qs, urlparse
+        qs = parse_qs(urlparse(self.path).query)
+        rid = (qs.get("report_id") or [""])[0]
+        rec = REPORTS.get(rid)
+        if not rec or not rec.get("pdf"):
+            return self.send_json({"ok": False, "error": "PDF_NOT_FOUND"}, 404)
+        src = pathlib.Path(rec["pdf"])
+        if not src.exists():
+            return self.send_json({"ok": False, "error": "PDF_NOT_FOUND"}, 404)
+        page_s = (qs.get("page") or [""])[0]
+        anchors = [a for a in (qs.get("anchors") or [""])[0].split("|") if a.strip()][:3]
+        target = None
+        if page_s.isdigit() and anchors:
+            target = _highlighted_pdf(src, int(page_s), anchors, rec["ir"])
+        self.send_file(target or src, "application/pdf")
 
     def handle_chat(self):
         body = json_body(self)
@@ -174,8 +196,85 @@ class Handler(BaseHTTPRequestHandler):
         if not q:
             return self.send_json({"ok": False, "error": "EMPTY_QUESTION"}, 400)
         env = conversation.converse(rec["ir"], rec["session"], q)
+        env = engine.enrich_evidence(env, rec["ir"])
         env["trace"]["llm"] = llm.status()
         self.send_json({"ok": True, "envelope": env})
+
+
+CACHE_DIR = ROOT / ".cache"
+CACHE_VERSION = "v4-anchor"           # 渲染方式/锚点策略变更时必须升，避免命中旧副本
+CACHE_MAX_FILES = 40                 # 最多保留的高亮副本数
+CACHE_MAX_BYTES = 150 * 1024 * 1024  # 或 150 MB，先到为准
+
+
+def _enforce_cache_limit():
+    """LRU 淘汰：按最后访问/生成时间，超量删最旧的副本。"""
+    try:
+        files = sorted(CACHE_DIR.glob("*.pdf"), key=lambda p: p.stat().st_mtime)
+        total = sum(p.stat().st_size for p in files)
+        while files and (len(files) > CACHE_MAX_FILES or total > CACHE_MAX_BYTES):
+            f = files.pop(0)
+            total -= f.stat().st_size
+            f.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _highlighted_pdf(src, printed_page, anchors, ir):
+    """生成"该页已高亮依据"的 PDF 副本；找不到锚点则返回 None（回退原文件）。
+
+    高亮是**直接画进页面内容流**的半透明色块（不是 PDF 批注），
+    因此浏览器/系统阅读器都能显示，不依赖批注渲染能力。
+    """
+    import hashlib
+    import pymupdf
+    try:
+        offset = int(ir.get("page_offset") or 0)
+        idx = printed_page + offset - 1
+        doc = pymupdf.open(src)
+        if not (0 <= idx < len(doc)):
+            doc.close()
+            return None
+        page = doc[idx]
+        rects, used = [], ""
+        for anchor in anchors:
+            anchor = anchor.strip()
+            found = []
+            for cand in (anchor, anchor[:6] if len(anchor) > 6 else "",
+                         anchor[:4] if len(anchor) > 4 else ""):
+                if not cand:
+                    continue
+                found = page.search_for(cand)
+                if found:
+                    used = used or cand
+                    break
+            if found:                       # 多个锚点都高亮，便于定位
+                rects.extend(found[:6])
+            if len(rects) >= 10:
+                break
+        if not rects:
+            doc.close()
+            return None
+        for r in rects[:10]:
+            try:
+                # 半透明黄色色块 + 细边：任何查看器都会渲染
+                page.draw_rect(r, color=(1, 0.55, 0), fill=(1, 0.92, 0.35),
+                               fill_opacity=0.5, width=0.8, overlay=True)
+            except Exception:
+                pass
+        CACHE_DIR.mkdir(exist_ok=True)
+        st = src.stat()
+        key = hashlib.md5(
+            f"{CACHE_VERSION}|{src.name}|{st.st_size}|{st.st_mtime}|{printed_page}"
+            f"|{'|'.join(anchors)}".encode()).hexdigest()[:10]
+        out = CACHE_DIR / f"{src.stem}_{printed_page}_{key}.pdf"
+        if not out.exists():
+            doc.save(out, garbage=3, deflate=True)
+        doc.close()
+        _enforce_cache_limit()
+        return out
+    except Exception:
+        return None
 
 
 def _db_stats():

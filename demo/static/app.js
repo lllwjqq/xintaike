@@ -307,13 +307,64 @@ function renderBlock(b) {
   }
 }
 
+/* ---------------- 依据（溯源）面板 ---------------- */
+const SOURCE_CLASS = {
+  "报告原文": "src-report",
+  "药物基因数据库": "src-db",
+  "心泰科审定话术": "src-audited",
+  "术语说明": "src-lexicon",
+};
+
+function openPdf(el) {
+  if (!state.reportId) return;
+  const page = el && el.dataset ? el.dataset.page : "";
+  const pdfPage = (el && el.dataset && el.dataset.pdfpage) || page;
+  const anchors = el && el.dataset ? (el.dataset.anchors || "") : "";
+  let url = `/api/report_pdf?report_id=${encodeURIComponent(state.reportId)}`;
+  if (page) url += `&page=${encodeURIComponent(page)}`;
+  if (anchors) url += `&anchors=${encodeURIComponent(anchors)}`;
+  // 跳页用 PDF 物理页（印刷页码 + 偏移），否则会跳到错误页
+  if (pdfPage) url += `#page=${encodeURIComponent(pdfPage)}`;
+  window.open(url, "_blank");
+}
+
+function showAllEvidence(btn) {
+  const card = btn.closest(".basis") || btn.parentElement;
+  card.querySelectorAll(".ev-extra").forEach((el) => el.classList.remove("ev-extra"));
+  btn.remove();
+}
+
 function renderAudit(env) {
-  const ev = (env.evidence || []).map((e) =>
-    `<div class="ev"><b>${esc(e.id)}</b> · ${esc(e.level)} · ${esc(e.source_type)}<br>${esc(e.ref)}</div>`).join("");
-  const json = esc(JSON.stringify(env, null, 1));
-  return `<details class="audit"><summary>查看依据与结构化输出（${esc(env.answer_type)}）</summary>
-    ${ev || `<div class="ev">本条无外部依据（规则拒答/科普常识）</div>`}
-    <pre>${json}</pre></details>`;
+  const ev = env.evidence || [];
+  const cards = ev.map((e, i) => {
+    const cls = SOURCE_CLASS[e.source] || "src-report";
+    const page = e.open && e.open.page;
+    const pdfPage = (e.open && e.open.pdf_page) || page;
+    const anchors = (e.anchors || []).join("|");
+    const btn = page
+      ? `<button class="ev-open" data-page="${page}" data-pdfpage="${pdfPage}"
+           data-anchors="${esc(anchors)}" onclick="openPdf(this)">查看原文 · 第 ${page} 页</button>`
+      : "";
+    const extra = i >= 3 ? " ev-extra" : "";
+    return `<div class="ev-card${extra}">
+      <div class="ev-head">
+        <span class="ev-kind ${cls}">${esc(e.source || "依据")}</span>
+        <span class="ev-title">${esc(e.title || "")}</span>
+      </div>
+      ${e.locator ? `<div class="ev-loc">${esc(e.locator)}</div>` : ""}
+      ${e.quote ? `<blockquote class="ev-quote">${esc(e.quote)}</blockquote>` : ""}
+      ${btn}
+    </div>`;
+  }).join("");
+  const more = ev.length > 3
+    ? `<button class="ev-more" onclick="showAllEvidence(this)">展开全部 ${ev.length} 条依据</button>`
+    : "";
+  const note = (!ev.length && env.basis_note)
+    ? `<div class="basis-note">${esc(env.basis_note)}</div>` : "";
+  return `<details class="basis">
+    <summary>查看依据${ev.length ? ` · ${ev.length} 条` : ""}</summary>
+    ${note}${cards}${more}
+  </details>`;
 }
 
 function scrollChat() {

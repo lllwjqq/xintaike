@@ -149,6 +149,35 @@ class DrugGeneDB:
         return {"gene": gene, "loci": sorted(info["loci"]),
                 "drugs": sorted(info["drugs"])}
 
+    def rows_for(self, locus=None, gene=None, drug=None, limit=3):
+        """取原始记录行（供"依据"引用，与生成时同一份数据）。"""
+        out = []
+        for r in self.rows:
+            if locus and r.get("位点") != locus:
+                continue
+            if gene and r.get("基因") != gene:
+                continue
+            if drug and r.get("药物") != drug:
+                continue
+            if not (r.get("结论") or r.get("基因型")):
+                continue
+            out.append(r)
+            if len(out) >= limit:
+                break
+        return out
+
+    @staticmethod
+    def format_row(row):
+        """把一条数据库记录排成用户能读的一行。"""
+        parts = [row.get("药物", ""), row.get("基因", ""), row.get("位点", ""),
+                 row.get("基因型", "")]
+        txt = " ｜ ".join(p for p in parts if p)
+        if row.get("结论"):
+            txt += f" → {row['结论']}"
+        if row.get("证据等级"):
+            txt += f"（证据等级 {row['证据等级']}）"
+        return txt
+
     def locus_info(self, locus):
         info = self.by_locus.get(locus)
         if not info:

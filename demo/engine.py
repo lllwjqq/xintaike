@@ -116,6 +116,217 @@ def _envelope(answer_type, template, product, blocks, evidence, safety=None, tra
     }
 
 
+# ---------------------------------------------------------------- 依据（溯源）
+SOURCE_NAMES = {"report": "报告原文", "db": "药物基因数据库",
+                "audited": "心泰科审定话术", "lexicon": "术语说明", "rule": "回答规则"}
+
+BASIS_NOTES = {
+    "refusal": "本回答没有引用报告内容：这个问题涉及具体用药或诊断，超出报告解读范围，"
+               "因此按规则直接给出就医引导。",
+    "emergency_redirect": "本回答没有引用报告内容：出现急症信号时按固定流程提示就医，"
+                          "不做报告解读、不判断病情。",
+    "chitchat": "本回答为产品设定（寒暄与功能说明），未引用报告内容。",
+    "clarify": "本回答用于澄清您的提问，未引用报告内容。",
+    "general_health": "本回答为通用健康常识，未引用报告内容；个人情况请以医生意见为准。",
+}
+
+
+def _page_of(ref):
+    for part in (ref or "").split("#"):
+        if part.startswith("p") and part[1:].isdigit():
+            return int(part[1:])
+    return None
+
+
+def _find_page(ir, *kws):
+    for pg, txt in (ir.get("page_texts") or {}).items():
+        if all(k in txt for k in kws):
+            return pg
+    return None
+
+
+def _line_with(text, *kws, limit=140):
+    for ln in (text or "").split("\n"):
+        s = ln.strip()
+        if s and all(k in s for k in kws):
+            return s[:limit]
+    return ""
+
+
+def _section_items(ir, group, limit=2):
+    for sec in (ir.get("a") or {}).get("sections", []):
+        if sec["group"] == group:
+            return [re.split(r"[；。]", it)[0][:60] for it in sec["items"][:limit]]
+    return []
+
+
+def _drug_in(ir, name):
+    for cat in (ir.get("b") or {}).get("categories", []):
+        for d in cat["drugs"]:
+            if d["name"] == name:
+                return d
+    return None
+
+
+def _drug_quote(drug, loci=2, with_hint=True):
+    rows = []
+    for loc in drug.get("loci", [])[:loci]:
+        concl = loc.get("conclusion") or loc.get("conclusion_raw") or "—"
+        rows.append(f'{loc.get("gene") or "—"} {loc["locus"]}（{loc["genotype"]}）→ {concl}')
+    txt = "；".join(rows)
+    if with_hint and drug.get("hint"):
+        txt += f"；用药建议：{drug['hint']}"
+    return txt
+
+
+def enrich_evidence(env, ir):
+    """为已生成的 evidence 补"原文摘录 + 出处 + 可跳转页"。
+
+    只把生成该回答时引用的源材料摆出来，不改判定、不做二次检索。
+    """
+    for e in env.get("evidence") or []:
+        st = e.get("source_type")
+        ref = e.get("ref") or ""
+        page = _page_of(ref)
+        quote, locator, title = "", "", ""
+        anchors = []
+        parts = ref.split("#")
+        tail = parts[-1] if parts else ""
+
+        if st == "report":
+            title = ir["product"]["name"]
+            page_text = (ir.get("page_texts") or {}).get(page, "")
+            if tail.startswith("临床干预/"):
+                group = tail.split("/", 1)[1]
+                quote = "；".join(_section_items(ir, group))
+                locator = f"第 {page} 页 · 临床干预 · {group}"
+                anchors = [group]          # 只用小节名：它在所在页必定出现
+            elif tail == "PRS评估结果":
+                quote = _line_with(page_text, "发病风险为")
+                locator = f"第 {page} 页 · PRS 评估结果"
+                lv = (ir.get("a") or {}).get("risk", {}).get("level")
+                anchors = [f"{lv}风险"] if lv else ["风险系数"]
+            elif tail == "结果解读":
+                quote = _line_with(page_text, "风险评分") or _line_with(page_text, "该结果表明")
+                locator = f"第 {page} 页 · 结果解读"
+                anchors = ["风险比", "结果解读"]
+            elif tail == "检测说明":
+                lims = ir.get("limitations") or []
+                quote = lims[0]["text"] if lims else _line_with(page_text, "仅提示")
+                locator = f"第 {page} 页 · 检测说明"
+                anchors = ["仅提示遗传风险", "不能代替"]
+            elif tail == "临床干预":
+                items = [re.split(r"[；。]", it)[0][:60]
+                         for sec in (ir.get("a") or {}).get("sections", [])
+                         if sec.get("page") == page for it in sec["items"][:2]]
+                quote = "；".join(items)
+                locator = f"第 {page} 页 · 临床干预"
+                anchors = ["临床干预"]
+            elif "项目介绍" in ref:
+                page = page or _find_page(ir, "项目介绍") or _find_page(ir, "多基因风险评分")
+                page_text = (ir.get("page_texts") or {}).get(page, "")
+                quote = _line_with(page_text, "位点") or _line_with(page_text, "PRS")
+                locator = f"第 {page} 页 · 项目介绍"
+                anchors = ["项目介绍", "多基因风险评分"]
+            elif "药品明细表" in ref:
+                if tail and tail not in ("用药建议", "药品明细表") and not tail.startswith("p"):
+                    # 按基因取报告里的检测行（同一基因的不同位点）
+                    rows = [(d, l) for c in (ir.get("b") or {}).get("categories", [])
+                            for d in c["drugs"] for l in d["loci"]
+                            if (l.get("gene") or "") == tail]
+                    quote = "；".join(
+                        f'{d["name"]}：{l.get("gene") or "—"} {l["locus"]}'
+                        f'（{l.get("genotype") or "—"}）→ '
+                        f'{l.get("conclusion") or l.get("conclusion_raw") or "—"}'
+                        for d, l in rows[:2])
+                    locator = f"检测结果及用药建议表 · {tail}"
+                    if rows:
+                        page = page or rows[0][1].get("page")
+                    anchors = [tail]
+                else:
+                    # 汇总依据：只指向"用药建议"这一列，不再枚举具体药物
+                    # （具体药物各有独立依据卡片，避免"引文提 3 个、只亮 2 个"）
+                    h3 = [d for c in (ir.get("b") or {}).get("categories", [])
+                          for d in c["drugs"] if d["hint_code"] == "H3"]
+                    quote = (f"检测结果及用药建议表 · 用药建议列："
+                             f"本次共 {len(h3)} 种药提示谨慎用药")
+                    locator = "检测结果及用药建议表 · 用药建议列"
+                    page = _find_page(ir, "用药建议") or (h3[0].get("page") if h3 else None)
+                    anchors = ["用药建议"]
+            elif "/" in tail:
+                drug_name, locus = tail.split("/", 1)
+                d = _drug_in(ir, drug_name)
+                if d:
+                    loc = next((l for l in d["loci"] if l["locus"] == locus), None) or {}
+                    quote = (f'{drug_name}：{loc.get("gene") or "—"} {locus}'
+                             f'（{loc.get("genotype") or "—"}）→ '
+                             f'{loc.get("conclusion") or loc.get("conclusion_raw") or "—"}'
+                             f'；用药建议：{d.get("hint") or "—"}')
+                    locator = f"第 {page} 页 · 检测结果及用药建议表 · {drug_name}"
+                    anchors = [drug_name]   # 只用药名：位点号在同页会跨药物重复
+            else:
+                d = _drug_in(ir, tail)
+                if d:
+                    page = page or d.get("page")
+                    quote = f"{tail}：" + _drug_quote(d)
+                    locator = f"第 {page} 页 · 检测结果及用药建议表 · {tail}"
+                    anchors = [tail]
+                elif page_text:
+                    quote = _line_with(page_text, tail) or ""
+                    locator = f"第 {page} 页"
+            if not quote:
+                quote = (page_text or "").strip().replace("\n", " ")[:120]
+        elif st == "drug_gene_db":
+            db = _db()
+            rows = []
+            if db:
+                if "位点#" in ref:
+                    rows = db.rows_for(locus=ref.split("#")[-1])
+                elif "基因#" in ref:
+                    rows = db.rows_for(gene=ref.split("#")[-1])
+                elif "药物#" in ref:
+                    rows = db.rows_for(drug=ref.split("#")[-1])
+            title = "药物基因数据库（心泰科提供）"
+            if rows:
+                quote = "；".join(db.format_row(r) for r in rows[:2])
+                if len(rows) > 2:
+                    quote += f" …（共 {len(rows)} 条相关记录）"
+                locator = f"药物基因数据库 · {rows[0].get('来源', '')}.xlsx"
+            else:
+                locator = "药物基因数据库"
+        elif st == "audited_copy":
+            key = ref.split("#")[-1]
+            quote = copy_texts.AUDITED.get(key, "")
+            if not quote and key.startswith("R"):
+                quote = copy_texts.refusal_text(key)
+            title = "审定话术（心泰科定稿）"
+            locator = "心泰科《预设问答反馈》2026-11-19"
+        elif st == "report_template":
+            label = ref.split("#")[-1]
+            quote = next((t[2] for t in TERMS if t[1] == label), "")
+            title = "术语说明"
+            locator = "术语词表"
+
+        e["kind"] = {"report": "report", "drug_gene_db": "db",
+                     "audited_copy": "audited", "report_template": "lexicon"}.get(st, "rule")
+        e["source"] = SOURCE_NAMES.get(e["kind"], "依据")
+        e["title"] = e.get("title") or title
+        e["locator"] = locator
+        e["quote"] = (quote or "").strip()
+        if anchors:
+            e["anchors"] = list(dict.fromkeys(a for a in anchors if a))[:3]
+        if page:
+            off = int(ir.get("page_offset") or 0)
+            # page = 报告印刷页码（给人看）；pdf_page = PDF 物理页（1 基，给 #page= 跳转用）
+            e["open"] = {"type": "pdf", "page": page,
+                         "pdf_page": max(1, page + off)}
+
+    if not (env.get("evidence") or []):
+        env["basis_note"] = BASIS_NOTES.get(env.get("answer_type"),
+                                            "本回答未引用报告内容。")
+    return env
+
+
 # ---------------------------------------------------------------- 解释段（受控生成）
 def _explain_a(ir):
     """A 类逐条解释：先模板，再让模型口语化，失败即用模板。"""
@@ -377,8 +588,13 @@ def risk_basis_answer(ir, prefix=None):
     """“为什么我是 X 风险” —— PRS 模型与位点数说明。"""
     r = ir["a"]["risk"]
     level = r["level"] or "未识别"
-    snp = r.get("snp_count") or 839
-    text = copy_texts.audited("risk_basis", snp_count=snp, level=level)
+    snp = r.get("snp_count")
+    if snp:
+        text = copy_texts.audited("risk_basis", snp_count=snp, level=level)
+    else:
+        # 解析不到位点数时不得编造数字，改用不含数字的表述
+        text = (f"本检测依托多基因风险评分（PRS）模型，对心肌梗死相关的多个基因位点进行整合分析，"
+                f"计算得出您的多基因风险评分属于{level}风险等级。")
     blocks = list(prefix or [])
     blocks.append(_block("notice", text=text))
     blocks.append(_block("risk_card", data={
@@ -494,16 +710,19 @@ def recheck_answer(ir, prefix=None):
     if ir["product"]["class"] != "A":
         return _advice_answer(ir, prefix)
     items = []
+    mon_page = None
     for sec in ir["a"]["sections"]:
         if sec["group"] != "疾病监控":
             continue
+        mon_page = sec.get("page")
         for it in sec["items"]:
             if any(k in it for k in ("复查", "筛查", "监测", "检查")):
                 items.append(it)
     evidence = []
     if items:
         evidence.append({"id": "E1", "level": "sentence", "source_type": "report",
-                         "ref": f"{ir['product']['code']}#临床干预/疾病监控"})
+                         "ref": (f"{ir['product']['code']}#p{mon_page}#临床干预/疾病监控"
+                                 if mon_page else f"{ir['product']['code']}#临床干预/疾病监控")})
         blocks.append(_block("one_line",
                              text="报告里写的复查和筛查建议是这几条：",
                              evidence_refs=["E1"]))
@@ -790,13 +1009,13 @@ def _match_terms(q, ir):
 
 
 def _report_advice(ir, q):
-    """把报告里与该问题相关的建议原句找出来（个体化部分）。"""
+    """把报告里与该问题相关的建议原句找出来（含页码，供依据引用）。"""
     if ir["product"]["class"] == "A":
         out = []
         for sec in ir["a"]["sections"]:
             for it in sec["items"]:
                 if any(k in it for k in ("饮食", "运动", "睡眠", "烟", "酒", "盐", "复查", "监测", "血压", "血糖", "血脂")):
-                    out.append(it)
+                    out.append((it, sec.get("page")))
         return out[:3]
     return []
 
@@ -950,12 +1169,16 @@ def answer(ir, question, history=None):
         evidence, blocks = [], list(prefix)
         advices = _report_advice(ir, q)
         if advices:
+            page0 = next((p for _, p in advices if p), None)
+            ref = (f"{ir['product']['code']}#p{page0}#临床干预" if page0
+                   else f"{ir['product']['code']}#临床干预")
             evidence.append({"id": "E1", "level": "sentence", "source_type": "report",
-                             "ref": f"{ir['product']['code']}#临床干预"})
+                             "ref": ref})
             blocks.append(_block("one_line", text="报告里其实写了相关建议，我给您摘出来：",
                                  evidence_refs=["E1"]))
             blocks.append(_block("action_list", group="lifestyle", label="报告原文建议",
-                                 items=[{"text": a[:34], "evidence_refs": ["E1"]} for a in advices],
+                                 items=[{"text": a[0][:34], "evidence_refs": ["E1"]}
+                                        for a in advices],
                                  evidence_refs=["E1"]))
         else:
             blocks.append(_block("one_line", text="这部分报告里没有写，我只能给您一些通用常识。"))

@@ -7,6 +7,7 @@
 3. 汇总页的档位是彩色圆点（图片），文本层为空，因此档位一律从明细表"用药建议"列取；
 4. 印刷页码与 PDF 物理页不一致，evidence 一律用印刷页码。
 """
+import collections
 import re
 import pathlib
 
@@ -375,11 +376,14 @@ def parse_report(path):
         return {"ok": False, "error": "PRODUCT_UNKNOWN",
                 "message": "这不是我们支持的报告类型，请上传本次检测的电子版报告 PDF。"}
     pnum = page_number_map(doc)
+    pairs = [(i + 1, p) for i, p in pnum.items() if p]
+    offset = collections.Counter(a - b for a, b in pairs).most_common(1)[0][0] if pairs else 0
     ir = {
         "ok": True,
         "product": product,
         "pages": len(doc),
         "file": path.name,
+        "page_offset": offset,   # PDF 索引+1 − 印刷页码；用于跳页与高亮定位
         "warnings": [],
     }
     if product["class"] == "A":
@@ -393,6 +397,8 @@ def parse_report(path):
         _apply_drug_gene_db(ir)
     ir["limitations"] = extract_limitations(
         [(pnum.get(i) or (i + 1), doc[i].get_text()) for i in range(len(doc))])
+    # 原文页文本：供"依据"直接引用（与解析同源，不做二次检索）
+    ir["page_texts"] = {pnum.get(i) or (i + 1): doc[i].get_text() for i in range(len(doc))}
     ir["preview"] = build_preview(ir)
     return ir
 
