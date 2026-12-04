@@ -291,6 +291,10 @@ def enrich_evidence(env, ir):
                 quote = "；".join(db.format_row(r) for r in rows[:2])
                 if len(rows) > 2:
                     quote += f" …（共 {len(rows)} 条相关记录）"
+                if "位点#" in ref:
+                    info = db.locus_info(ref.split("#")[-1]) or {}
+                    if info.get("mutation"):
+                        quote += f"；变异 {info['mutation']}"
                 locator = f"药物基因数据库 · {rows[0].get('来源', '')}.xlsx"
             else:
                 locator = "药物基因数据库"

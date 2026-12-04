@@ -34,14 +34,17 @@ for q, atype, preset in CASES:
     check(ok, f"{q} -> {env['answer_type']}",
           f"preset={tr.get('preset')} template={env['template']}")
 
-# 清单内容校验
+# 清单内容校验（期望值按报告自身数据算，不写死某份报告的档位分布）
 env = conversation.converse(B, conversation.new_session(), "有哪些药要谨慎使用？")
 gl = next((b for b in env["blocks"] if b["type"] == "drug_group_list"), None)
 if gl:
     total = sum(g["count"] for g in gl["groups"])
     cats = [g["category"] for g in gl["groups"]]
-    check(total == 29, f"清单总数={total}（期望 29）")
-    check(len(cats) == 6, f"分组数={len(cats)}：{'、'.join(cats)}")
+    h3 = [d for c in B["b"]["categories"] for d in c["drugs"] if d["hint_code"] == "H3"]
+    expect_groups = len([c for c in B["b"]["categories"]
+                         if any(d["hint_code"] == "H3" for d in c["drugs"])])
+    check(total == len(h3), f"清单总数={total}（报告内谨慎用药 {len(h3)} 种）")
+    check(len(cats) == expect_groups, f"分组数={len(cats)}（期望 {expect_groups}）：{'、'.join(cats)}")
     check("降压药" in cats and "降糖药" in cats, "包含主要类别")
     check(gl["groups"][0]["category"] == "降压药", "按报告类别顺序（首组为降压药）")
     sample = gl["groups"][0]["drugs"][0]
