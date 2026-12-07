@@ -5,6 +5,8 @@ const state = {
   busy: false,
   dangerousDrug: null,
   chips: [],
+  populationReady: true,
+  populationBlocked: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -67,19 +69,30 @@ async function uploadFile(file) {
   applyReport(r);
 }
 
-function applyReport(r) {
+async function applyReport(r) {
   state.reportId = r.report_id;
   state.productClass = r.product.class;
   state.productName = r.product.name;
   state.dangerousDrug = null;
-  renderPreview(r.preview, r.warnings);
-  $("previewWrap").classList.remove("hidden");
+  state.populationBlocked = false;
+  state.populationReady = !r.need_population;
   $("chat").innerHTML = "";
   $("question").disabled = true;
   $("sendBtn").disabled = true;
+  $("question").value = "";
   renderChips([]);
-  $("confirmBtn").disabled = false;
-  $("confirmBtn").textContent = "确认无误，生成解读";
+  renderPreview(r.preview, r.warnings);
+  if (r.need_population) {
+    // A 类产品：先确认适用人群，通过后才显示核对与解读
+    $("previewWrap").classList.add("hidden");
+    $("confirmBtn").disabled = true;
+    const pc = await api("/api/population_check", { report_id: r.report_id });
+    if (pc.ok && pc.envelope) addAgent(pc.envelope);
+  } else {
+    $("previewWrap").classList.remove("hidden");
+    $("confirmBtn").disabled = false;
+    $("confirmBtn").textContent = "确认无误，生成解读";
+  }
 }
 
 function renderPreview(p, warnings) {
@@ -120,12 +133,14 @@ function renderPreview(p, warnings) {
 /* ---------------- 生成解读 ---------------- */
 async function confirmReport() {
   if (!state.reportId || state.busy) return;
+  if (!state.populationReady) return toast("请先确认是否属于本产品的适用人群");
   $("confirmBtn").disabled = true;
   $("confirmBtn").textContent = "生成中…";
   const r = await api("/api/interpret", { report_id: state.reportId });
   if (!r.ok) {
     $("confirmBtn").disabled = false;
     $("confirmBtn").textContent = "确认无误，生成解读";
+    if (r.error === "POPULATION_NOT_CONFIRMED") return toast(r.message || "请先确认适用人群");
     return toast("生成失败：" + r.error);
   }
   addAgent(r.envelope);
@@ -135,6 +150,71 @@ async function confirmReport() {
   $("confirmBtn").disabled = false;
   state.chips = r.chips || defaultChips();
   renderChips(state.chips);
+}
+
+/* ---------------- 适用人群确认 ---------------- */
+async function submitPopulation(btn) {
+  const card = btn.closest(".pop-card");
+  if (!card || state.busy || !state.reportId) return;
+  if (btn.dataset.locked === "1") return;
+  const selected = Array.from(card.querySelectorAll("input[type=checkbox]:checked"))
+    .map((i) => i.value);
+  btn.dataset.locked = "1";
+  btn.disabled = true;
+  const r = await api("/api/population", { report_id: state.reportId, conditions: selected });
+  btn.disabled = false;
+  if (!r.ok) {
+    btn.dataset.locked = "";
+    return toast("提交失败，请重试");
+  }
+  card.querySelectorAll("input, button").forEach((el) => { el.disabled = true; });
+  btn.remove();
+  if (r.path === "interpret") {
+    card.insertAdjacentHTML("beforeend",
+      `<div class="pop-ok">已确认符合适用人群，请核对下方关键结果。</div>`);
+    state.populationReady = true;
+    $("previewWrap").classList.remove("hidden");
+    $("confirmBtn").disabled = false;
+    $("confirmBtn").textContent = "确认无误，生成解读";
+  } else {
+    card.insertAdjacentHTML("beforeend",
+      `<div class="pop-no">已记录：您不属于本产品的适用人群。</div>`);
+    state.populationBlocked = true;
+    state.populationReady = false;
+    addAgent(r.envelope);
+    $("previewWrap").classList.add("hidden");
+    $("question").disabled = true;
+    $("sendBtn").disabled = true;
+    $("confirmBtn").disabled = true;
+    renderChips([]);
+    const box = document.createElement("div");
+    box.className = "msg agent";
+    box.innerHTML = `<div class="card">
+      <button class="primary" onclick="resetForUpload()">请重新上传报告</button></div>`;
+    $("chat").appendChild(box);
+    scrollChat();
+  }
+}
+
+function resetForUpload() {
+  state.reportId = null;
+  state.populationReady = true;
+  state.populationBlocked = false;
+  state.dangerousDrug = null;
+  state.chips = [];
+  $("chat").innerHTML = `<div class="empty" id="emptyState">
+    <p>报告核对通过后，这里会显示四段式解读。</p>
+    <p class="hint">之后可以就这份报告范围内继续追问，比如某个药为什么这样提示、某个术语什么意思。</p>
+  </div>`;
+  $("previewWrap").classList.add("hidden");
+  $("preview").innerHTML = "";
+  $("question").value = "";
+  $("question").disabled = true;
+  $("sendBtn").disabled = true;
+  renderChips([]);
+  const fi = $("fileInput");
+  if (fi) fi.value = "";
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 /* ---------------- 追问 ---------------- */
@@ -173,6 +253,7 @@ function renderChips(items) {
 
 async function ask(question) {
   if (!state.reportId || state.busy) return;
+  if (state.populationBlocked) return toast("本报告不适用，无法继续追问");
   $("question").value = "";
   addUser(question);
   state.busy = true;
@@ -280,6 +361,23 @@ function renderBlock(b) {
       return `<div class="quote">${esc(b.text)}</div>`;
     case "notice":
       return `<div class="notice">${esc(b.text)}</div>`;
+    case "population_form": {
+      const d = b.data || {};
+      const opts = (d.conditions || []).map((c) =>
+        `<label class="pop-opt"><input type="checkbox" value="${esc(c.key)}" />
+         <span>${esc(c.label)}</span></label>`).join("");
+      const unc = d.uncertain
+        ? `<label class="pop-opt pop-unc"><input type="checkbox" value="${esc(d.uncertain.key)}" />
+           <span>${esc(d.uncertain.label)}</span></label>`
+        : "";
+      return `<div class="pop-card">
+        <div class="pop-title">${esc(d.title || "请确认适用人群")}</div>
+        <div class="pop-desc">本产品适用于「${esc((d.conditions || []).map((c) => c.label).join(" + "))}」人群，请勾选您的情况：</div>
+        <div class="pop-opts">${opts}${unc}</div>
+        <div class="pop-note">${esc(d.note || "")}</div>
+        <button class="primary" onclick="submitPopulation(this)">${esc(d.submit || "确定")}</button>
+      </div>`;
+    }
     case "guidance":
       return `<div class="guidance">${esc(b.text)}
         <div class="code">规则：${esc(b.reason_code || "")}</div></div>`;

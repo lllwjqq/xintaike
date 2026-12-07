@@ -1298,3 +1298,64 @@ def _general_tips(q):
         if k in q:
             out.extend(v)
     return out[:3]
+
+
+# ---------------------------------------------------------------- 适用人群确认
+# 依据：心泰科《报告解读智能体反馈》2026-12-04——上传报告后先校验用户是否属于
+# 产品适用人群；不属于则给固定通用回复并终止解读（B 类 6 个产品不校验）。
+def population_check(ir):
+    """A 类产品：返回"适用人群确认"卡片；非 A 类返回 None。"""
+    cfg = copy_texts.population_cfg(ir["product"]["code"])
+    if not cfg:
+        return None
+    blocks = [
+        _block("population_form", data={
+            "title": copy_texts.POPULATION_QUESTION,
+            "product": cfg["product"],
+            "conditions": cfg["conditions"],
+            "uncertain": copy_texts.POPULATION_UNCERTAIN,
+            "note": copy_texts.POPULATION_NOTE,
+            "submit": copy_texts.POPULATION_SUBMIT,
+        }),
+    ]
+    return _envelope("population_check", "population_check_v1", ir["product"],
+                     blocks, [],
+                     {"hit_rules": [], "disclaimer": DISCLAIMER,
+                      "dose_policy_applied": False, "quote_mode": "none"})
+
+
+def population_required(ir):
+    cfg = copy_texts.population_cfg(ir["product"]["code"])
+    if not cfg:
+        return []
+    return [c["key"] for c in cfg["conditions"]]
+
+
+def population_applicable(ir, selected):
+    """selected 为用户勾选的条件 key；必须包含全部必要条件，勾"不确定"即不适用。"""
+    required = set(population_required(ir))
+    if not required:
+        return True
+    sel = set(selected or [])
+    if "uncertain" in sel:
+        return False
+    return required <= sel
+
+
+def population_mismatch(ir):
+    """不适用时的官方通用回复：客户定稿话术 + 报告《检测说明》原文。"""
+    cfg = copy_texts.population_cfg(ir["product"]["code"])
+    lim = (ir.get("limitations") or [{}])[0]
+    page = lim.get("page") or 1
+    blocks = [
+        _block("notice", text=cfg["mismatch"]),
+        _block("quote", text="【报告说明】" + copy_texts.POPULATION_REPORT_QUOTES[0]),
+        _block("quote", text=copy_texts.POPULATION_REPORT_QUOTES[1]),
+        _disclaimer(),
+    ]
+    evidence = [{"id": "E1", "level": "sentence", "source_type": "report",
+                 "ref": f"{ir['product']['code']}#p{page}#检测说明"}]
+    return _envelope("population_mismatch", "population_mismatch_v1", ir["product"],
+                     blocks, evidence,
+                     {"hit_rules": [], "disclaimer": DISCLAIMER,
+                      "dose_policy_applied": False, "quote_mode": "none"})

@@ -284,3 +284,18 @@ table.loci th { background: #f4f8fa; color: var(--muted); font-weight: 500; }
 .askbar .chip { background: #fbfdfe; }
 
 .loading { color: var(--muted); font-size: 13px; padding: 8px 2px; }
+
+/* ---------- 适用人群确认 ---------- */
+.pop-card {
+  border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+  background: #fbfdfe;
+}
+.pop-title { font-size: 15px; font-weight: 600; color: #22404e; margin-bottom: 6px; }
+.pop-desc { font-size: 13px; color: #46606d; margin-bottom: 10px; line-height: 1.7; }
+.pop-opts { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 10px; }
+.pop-opt { display: flex; align-items: center; gap: 8px; font-size: 14px; color: #28404c; cursor: pointer; }
+.pop-opt input { width: 16px; height: 16px; accent-color: var(--teal); }
+.pop-unc span { color: #6b7f8a; }
+.pop-note { font-size: 11.5px; color: #93a4ae; margin-bottom: 10px; }
+.pop-ok { margin-top: 10px; font-size: 13px; color: #1f7a8c; }
+.pop-no { margin-top: 10px; font-size: 13px; color: #8a5a1f; }
