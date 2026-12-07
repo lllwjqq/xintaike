@@ -215,6 +215,11 @@ def enrich_evidence(env, ir):
                 quote = lims[0]["text"] if lims else _line_with(page_text, "仅提示")
                 locator = f"第 {page} 页 · 检测说明"
                 anchors = ["仅提示遗传风险", "不能代替"]
+            elif tail == "人群校验":
+                # 适用人群通用回复：依据与展示的《报告说明》同段原文
+                quote = "".join(copy_texts.POPULATION_REPORT_QUOTES)
+                locator = f"第 {page} 页 · 检测说明"
+                anchors = ["仅适用于本次检测项目", "仅作为临床参考依据"]
             elif tail == "临床干预":
                 items = [re.split(r"[；。]", it)[0][:60]
                          for sec in (ir.get("a") or {}).get("sections", [])
@@ -1346,15 +1351,16 @@ def population_mismatch(ir):
     """不适用时的官方通用回复：客户定稿话术 + 报告《检测说明》原文。"""
     cfg = copy_texts.population_cfg(ir["product"]["code"])
     lim = (ir.get("limitations") or [{}])[0]
-    page = lim.get("page") or 1
+    page = _find_page(ir, "仅适用于本次检测项目") or lim.get("page") or 1
     blocks = [
         _block("notice", text=cfg["mismatch"]),
         _block("quote", text="【报告说明】" + copy_texts.POPULATION_REPORT_QUOTES[0]),
         _block("quote", text=copy_texts.POPULATION_REPORT_QUOTES[1]),
         _disclaimer(),
     ]
+    # 依据与展示的《报告说明》保持同一段原文
     evidence = [{"id": "E1", "level": "sentence", "source_type": "report",
-                 "ref": f"{ir['product']['code']}#p{page}#检测说明"}]
+                 "ref": f"{ir['product']['code']}#p{page}#人群校验"}]
     return _envelope("population_mismatch", "population_mismatch_v1", ir["product"],
                      blocks, evidence,
                      {"hit_rules": [], "disclaimer": DISCLAIMER,
