@@ -203,8 +203,8 @@ function resetForUpload() {
   state.dangerousDrug = null;
   state.chips = [];
   $("chat").innerHTML = `<div class="empty" id="emptyState">
-    <p>报告核对通过后，这里会显示四段式解读。</p>
-    <p class="hint">之后可以就这份报告范围内继续追问，比如某个药为什么这样提示、某个术语什么意思。</p>
+    <p>我是<b>心脉智读</b>，可以帮您读懂这份基因检测报告：先看结论，再逐条解释，最后给行动建议。</p>
+    <p class="hint">上传报告后我们就开始；之后还可以就这份报告范围内继续追问，比如某个药为什么这样提示、某个术语什么意思。</p>
   </div>`;
   $("previewWrap").classList.add("hidden");
   $("preview").innerHTML = "";
