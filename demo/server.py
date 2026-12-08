@@ -48,16 +48,58 @@ def find_sample(code):
     return None
 
 
+class PayloadTooLarge(Exception):
+    pass
+
+
+MAX_BODY = 32 * 1024 * 1024      # 请求体上限（上传走 base64，20MB PDF ≈ 27MB）
+MAX_PDF = 20 * 1024 * 1024       # 单个 PDF 上限
+MAX_CONCURRENCY = 16             # 同时处理的请求数上限（防线程耗尽）
+SEM = threading.BoundedSemaphore(MAX_CONCURRENCY)
+SENSITIVE_SUFFIX = {".env", ".py", ".md", ".json", ".log", ".docx", ".xlsx", ".zip"}
+
+
+REPORT_TTL = 6 * 3600            # 内存会话保留 6 小时
+UPLOAD_TTL = 24 * 3600           # 上传文件保留 24 小时（隐私最小化）
+UPLOAD_MAX_BYTES = 500 * 1024 * 1024
+
+
+def prune_storage():
+    """清理过期会话与上传文件，控制内存/磁盘占用（含隐私最小化）。"""
+    now = time.time()
+    with LOCK:
+        for rid, rec in list(REPORTS.items()):
+            if now - rec.get("created", now) > REPORT_TTL:
+                REPORTS.pop(rid, None)
+    up = ROOT / ".uploads"
+    if not up.exists():
+        return
+    files = sorted(up.glob("*.pdf"), key=lambda p: p.stat().st_mtime)
+    total = sum(p.stat().st_size for p in files)
+    for p in files:
+        old = now - p.stat().st_mtime > UPLOAD_TTL
+        if old or total > UPLOAD_MAX_BYTES:
+            total -= p.stat().st_size
+            p.unlink(missing_ok=True)
+
+
 def load_report(ir, name, pdf_path=None):
     rid = uuid.uuid4().hex[:12]
     with LOCK:
         REPORTS[rid] = {"ir": ir, "name": name, "pdf": str(pdf_path) if pdf_path else None,
+                        "created": time.time(),
                         "session": conversation.new_session()}
+    prune_storage()
     return rid
 
 
 def json_body(handler):
-    length = int(handler.headers.get("Content-Length") or 0)
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+    except ValueError:
+        raise PayloadTooLarge("bad content-length")
+    if length > MAX_BODY:
+        raise PayloadTooLarge("too large")
     if length <= 0:
         return {}
     raw = handler.rfile.read(length)
@@ -65,12 +107,20 @@ def json_body(handler):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "XintaikeDemo/0.1"
+    server_version = "xintaike"
+    sys_version = ""
 
     def log_message(self, fmt, *args):  # 安静一点
         pass
 
     # ---------- 响应工具
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-XSS-Protection", "0")
+        super().end_headers()
+
     def send_json(self, obj, code=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -91,27 +141,48 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_static(self, rel):
+        """静态文件必须落在 static/ 目录内（防路径穿越读 .env 等）。"""
+        from urllib.parse import unquote
+        rel = unquote(rel or "")
+        root = STATIC.resolve()
+        try:
+            target = (root / rel).resolve()
+            target.relative_to(root)
+        except (ValueError, OSError):
+            return self.send_json({"ok": False, "error": "NOT_FOUND"}, 404)
+        if target.suffix.lower() in SENSITIVE_SUFFIX:
+            return self.send_json({"ok": False, "error": "NOT_FOUND"}, 404)
+        self.send_file(target)
+
     # ---------- 路由
     def do_GET(self):
         p = self.path.split("?")[0]
-        if p in ("/", "/index.html"):
-            self.send_file(STATIC / "index.html", "text/html; charset=utf-8")
-        elif p.startswith("/static/"):
-            self.send_file(STATIC / p[len("/static/"):])
-        elif p == "/api/report_pdf":
-            return self.handle_report_pdf()
-        elif p == "/api/population_record":
-            return self.handle_population_record()
-        elif p == "/api/health":
-            self.send_json({"ok": True, "llm": llm.status(),
-                            "db": _db_stats(),
-                            "samples": [{"code": c, "name": pdf_parse.PRODUCT_BY_CODE[c]["name"]}
-                                        for c in DEMO_CODES]})
-        else:
-            self.send_json({"ok": False, "error": "NOT_FOUND"}, 404)
+        if not SEM.acquire(timeout=5):
+            return self.send_json({"ok": False, "error": "BUSY"}, 503)
+        try:
+            if p in ("/", "/index.html"):
+                self.send_file(STATIC / "index.html", "text/html; charset=utf-8")
+            elif p.startswith("/static/"):
+                self.send_static(p[len("/static/"):])
+            elif p == "/api/report_pdf":
+                return self.handle_report_pdf()
+            elif p == "/api/population_record":
+                return self.handle_population_record()
+            elif p == "/api/health":
+                self.send_json({"ok": True, "llm": llm.status(),
+                                "db": _db_stats(),
+                                "samples": [{"code": c, "name": pdf_parse.PRODUCT_BY_CODE[c]["name"]}
+                                            for c in DEMO_CODES]})
+            else:
+                self.send_json({"ok": False, "error": "NOT_FOUND"}, 404)
+        finally:
+            SEM.release()
 
     def do_POST(self):
         p = self.path.split("?")[0]
+        if not SEM.acquire(timeout=5):
+            return self.send_json({"ok": False, "error": "BUSY"}, 503)
         try:
             if p == "/api/load_sample":
                 return self.handle_load_sample()
@@ -126,8 +197,13 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/population":
                 return self.handle_population_submit()
             self.send_json({"ok": False, "error": "NOT_FOUND"}, 404)
+        except PayloadTooLarge:
+            self.send_json({"ok": False, "error": "PAYLOAD_TOO_LARGE",
+                            "message": f"文件过大，请上传 {MAX_PDF // (1024 * 1024)}MB 以内的 PDF"}, 413)
         except Exception as exc:  # 演示环境：把错误也返回给前端，便于排查
             self.send_json({"ok": False, "error": "SERVER_ERROR", "detail": str(exc)}, 500)
+        finally:
+            SEM.release()
 
     # ---------- 业务
     def handle_load_sample(self):
@@ -147,17 +223,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_upload(self):
         body = json_body(self)
-        name = body.get("filename") or "report.pdf"
+        name = str(body.get("filename") or "report.pdf")[:120]
         b64 = body.get("data_b64") or ""
         if not b64:
             return self.send_json({"ok": False, "error": "EMPTY_FILE"}, 400)
-        raw = base64.b64decode(b64)
+        try:
+            raw = base64.b64decode(b64, validate=False)
+        except Exception:
+            return self.send_json({"ok": False, "error": "BAD_PAYLOAD"}, 400)
+        if len(raw) > MAX_PDF:
+            return self.send_json({"ok": False, "error": "FILE_TOO_LARGE",
+                                   "message": "文件过大，请上传 20MB 以内的 PDF"}, 413)
+        if not raw.startswith(b"%PDF-"):
+            return self.send_json({"ok": False, "error": "NOT_PDF",
+                                   "message": "这不是有效的 PDF 文件"}, 400)
         tmp = ROOT / ".uploads"
         tmp.mkdir(exist_ok=True)
         path = tmp / f"{uuid.uuid4().hex}.pdf"
         path.write_bytes(raw)
         ir = pdf_parse.parse_report(path)
         if not ir.get("ok"):
+            path.unlink(missing_ok=True)   # 解析失败不保留文件（防磁盘堆积/隐私残留）
             return self.send_json({"ok": False, "error": ir.get("error"),
                                    "message": ir.get("message")}, 400)
         ir["file"] = name
@@ -375,8 +461,9 @@ def _ctype(path):
 
 
 def main():
+    prune_storage()   # 启动时先清理过期上传文件
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"心泰科 Demo 已启动: http://127.0.0.1:{PORT}")
+    print(f"心脉智读 Demo 已启动: http://127.0.0.1:{PORT}")
     print(f"模型: {llm.status()}  （无 key 时自动使用确定性模板）")
     try:
         server.serve_forever()
