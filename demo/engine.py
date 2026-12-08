@@ -413,20 +413,26 @@ def interpret_a(ir):
                          what=ex["what"], your_result=ex["your_result"],
                          meaning=ex["meaning"], evidence_refs=["E1", "E2"]))
 
+    hidden = 0
     for i, sec in enumerate(ir["a"]["sections"]):
         key, label = GROUP_MAP.get(sec["group"], ("other", sec["group"]))
         eid = f"E{3 + i}"
         evidence.append({"id": eid, "level": "sentence", "source_type": "report",
                          "ref": f"{ir['product']['code']}#p{sec['page']}#临床干预/{sec['group']}"})
         items = []
-        for it in sec["items"]:
+        for it in sec["items"][:4]:          # 整份解读每组最多列 4 条
             text = re.split(r"[；。]", it)[0].strip()
             if len(text) > 34:
                 text = text[:34] + "…"
             items.append({"text": text, "evidence_refs": [eid]})
+        hidden += max(0, len(sec["items"]) - 4)
         if items:
             blocks.append(_block("action_list", group=key, label=label,
                                  items=items, evidence_refs=[eid]))
+    if hidden:
+        blocks.append(_block("followup_hint",
+                             text=f"报告原文每组还有更多建议（共另有 {hidden} 条），"
+                                  f"想细看哪部分可以继续问我。"))
     blocks.append(_disclaimer())
     safety = {"hit_rules": [], "disclaimer": DISCLAIMER,
               "dose_policy_applied": False, "quote_mode": "none"}
@@ -858,15 +864,13 @@ def locus_answer(ir, locus, prefix=None):
         evidence.append(_db_evidence("E1", f"位点#{locus}"))
         genes = "、".join(info["genes"]) or "未标注"
         facts.append({"label": "所在基因", "value": genes})
-        s1 = f"{locus} 位于 {genes} 基因上"
-        if info.get("chrom"):
-            facts.append({"label": "染色体位置", "value": info["chrom"].split("-")[0]})
+        s1 = f"{locus} 位于 {genes} 基因上。"
         if info.get("mutation"):
             facts.append({"label": "变异", "value": info["mutation"]})
-            s1 += f"，是一种 {info['mutation']} 的变异"
+            s1 += f"它对应 {info['mutation']} 一种变异。"
         if info.get("evidence"):
             facts.append({"label": "证据等级", "value": info["evidence"]})
-            s1 += f"，证据等级 {info['evidence']}"
+            s1 += f"证据等级 {info['evidence']}。"
         drugs_txt = "、".join(info["drugs"][:4]) + ("等" if len(info["drugs"]) > 4 else "")
         facts.append({"label": "相关药物",
                       "value": f"{drugs_txt}（{len(info['drugs'])} 种）"})
@@ -890,7 +894,8 @@ def locus_answer(ir, locus, prefix=None):
         s2 = "本次报告没有检测这个位点"
 
     # 位点回答含基因型等个人结果，交给模型改写容易丢信息，这里用确定性文案
-    fallback = "。".join(x for x in (s1, s2, s3) if x) + "。"
+    parts = [x.rstrip("。") for x in (s1, s2, s3) if x]
+    fallback = "。".join(parts) + "。"
     blocks.append(_narrative(fallback, facts, [e["id"] for e in evidence]))
     if not mine:
         blocks.append(_block("followup_hint", text="报告里没有这个位点，我不做假设性解读。"))
@@ -920,7 +925,7 @@ def gene_answer(ir, gene, prefix=None):
                     if loc["gene"] == gene:
                         tested.append(f"{loc['locus']}（{d['name']}）")
     if tested:
-        result = f"本次报告检测了该基因的 {len(tested)} 个位点：" + "、".join(tested[:4]) + "。"
+        result = f"本次报告检测了该基因的 {len(tested)} 个位点。"
         evidence.append({"id": "E2", "level": "item", "source_type": "report",
                          "ref": f"{ir['product']['code']}#药品明细表#{gene}"})
     elif ir["product"]["class"] == "A":
@@ -932,6 +937,16 @@ def gene_answer(ir, gene, prefix=None):
     if info:
         facts = [{"label": "关联位点", "value": f"{len(info['loci'])} 个"},
                  {"label": "关联药物", "value": f"{len(info['drugs'])} 种"}]
+    # 本次报告测了哪些位点，用事实小标签展示（不塞进长句里）
+    visible = []
+    if ir["product"]["class"] == "B":
+        for cat in ir["b"]["categories"]:
+            for d in cat["drugs"]:
+                for loc in d["loci"]:
+                    if loc["gene"] == gene and loc["locus"] not in visible:
+                        visible.append(loc["locus"])
+    for loc_name in visible[:4]:
+        facts.append({"label": loc_name, "value": "本次已检测"})
     fallback = what + result
     text = _narrate(fallback, facts, f"{gene}基因有什么作用？", _known_drugs(ir))
     blocks.append(_narrative(text, facts, [e["id"] for e in evidence]))
@@ -1154,10 +1169,24 @@ def answer(ir, question, history=None):
     if ATTENTION_RE.search(q):
         return _advice_answer(ir, prefix)
 
-    # 风险系数（审定话术）
+    # 风险系数（审定话术 + 本次报告具体数值，保证"回答了您这份报告"）
     if "风险系数" in q:
-        return _audited_qas(ir, "risk_coefficient",
-                            copy_texts.audited("risk_coefficient"))
+        env = _audited_qas(ir, "risk_coefficient",
+                           copy_texts.audited("risk_coefficient"))
+        if ir["product"]["class"] == "A":
+            r = ir["a"]["risk"]
+            if r.get("coefficient") is not None:
+                line = f"您这份报告的风险系数是 {r['coefficient']:g}"
+                if r.get("level"):
+                    line += f"，对应{r['level']}水平"
+                line += "。"
+                page = r.get("coef_page") or r.get("page") or 1
+                env["evidence"].append({"id": "E2", "level": "sentence",
+                                        "source_type": "report",
+                                        "ref": f"{ir['product']['code']}#p{page}#结果解读"})
+                env["blocks"].insert(0, _block("one_line", text=line,
+                                               evidence_refs=["E2"]))
+        return env
 
     # 术语
     terms = _match_terms(q, ir)

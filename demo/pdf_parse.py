@@ -360,7 +360,8 @@ def parse_a(doc, pnum):
                 if 4 <= len(item) <= 90:
                     cur["items"].append(item)
     for s in sections:
-        s["items"] = s["items"][:4]
+        # 原文条目全量保留（最多 12 条，防异常页），展示层再决定展示几条
+        s["items"] = s["items"][:12]
 
     warnings = []
     if level is None:
