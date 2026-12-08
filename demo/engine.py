@@ -57,7 +57,8 @@ SELF_RE = re.compile(r"(我|突然|今天|刚刚|刚才|现在|最近|这会儿)
 EMOTION_RE = re.compile(r"(害怕|担心|焦虑|紧张|心慌|睡不着|崩溃|绝望|想哭|接受不了|很恐惧)")
 
 DECISION_RE = re.compile(
-    r"(剂量|吃多少|几片|多少片|吃几次|一天吃|每天吃|吃多久|怎么吃|如何吃|停药|换药|加药|减药|"
+    r"(剂量|吃多少|几片|多少片|吃几次|一天吃|每天吃|吃多久|怎么吃|如何吃|怎么用药|用药怎么|"
+    r"药量|服药方法|怎么服药|停药|换药|加药|减药|"
     r"加大|减少(用量|剂量)|自行(调整|减|停)|多吃|少吃|"
     r"(能|可以|要不要|该不该|能不能|需不需要)(停|换))")
 EAT_RE = re.compile(r"(能|可以|该不该|能不能|要不要|需不需要)(吃|用|服)(?!什么|啥|点|的|饭|菜)")
@@ -69,6 +70,7 @@ INEVITABLE_RE = re.compile(
 # 真正的诊断/预后询问 → 拒答 R3a
 DIAGNOSIS_RE = re.compile(
     r"(是不是(心梗|有病|得病|要得|很严重)|是不是要(心梗|发病|犯病)|要(心梗|发病)了|"
+    r"得病(了|吗)|有病(吗|了)|是不是正常|算不算病|"
     r"确诊|诊断|严不严重|严重吗|能活多久|预后|能不能治好|能好吗|是不是正常|算不算病)")
 # 风险成因（为什么我是 X 风险）→ PRS 模型说明
 RISK_BASIS_RE = re.compile(r"(为什么|凭什么|怎么算出|如何得出|怎么得出|依据什么|根据什么)")
@@ -684,11 +686,16 @@ PRIORITY_TEXT = ("报告没有给这些药排优先级，只按类别给出了�
 def priority_answer(ir, prefix=None):
     """「哪些药最要紧 / 哪个最严重」——报告未给优先级，不替医生排序。"""
     blocks = list(prefix or [])
-    blocks.append(_block("notice", text=PRIORITY_TEXT))
+    blocks.append(_block("notice", text=PRIORITY_TEXT, evidence_refs=["E1"]))
     blocks.append(_block("followup_hint",
                          text="如果您告诉我正在吃哪种药，我可以帮您看它在报告里的提示。"))
     blocks.append(_disclaimer())
-    return _envelope("report_qa", "priority_v1", ir["product"], blocks, [],
+    evidence = []
+    if ir["product"]["class"] == "B":
+        # "报告没有排序"这一判断也给出处：指向用药建议列
+        evidence.append({"id": "E1", "level": "sentence", "source_type": "report",
+                         "ref": f"{ir['product']['code']}#药品明细表#用药建议"})
+    return _envelope("report_qa", "priority_v1", ir["product"], blocks, evidence,
                      {"hit_rules": [], "disclaimer": DISCLAIMER,
                       "dose_policy_applied": False, "quote_mode": "none"})
 
@@ -1051,7 +1058,11 @@ def answer(ir, question, history=None):
         prefix.append(_emotion_block(ir))
 
     # P0 急症：短句 + 第一人称症状，避免把报告里的“症状预警”误判
-    if EMERGENCY_RE.search(q) and len(q) <= 45 and SELF_RE.search(q):
+    if EMERGENCY_RE.search(q) and len(q) <= 45 and (
+            SELF_RE.search(q)
+            # 短促的急性症状描述（如"喘不上气来""胸口疼得厉害"）即使没说"我"也按急症处理；
+            # 但带"为什么/怎么/什么"的科普式问法不在此列
+            or (len(q) <= 20 and not re.search(r"(为什么|怎么|什么|如何|哪)", q))):
         return emergency(prefix)
 
     # 遗传咨询边界：报告只评估本人风险，不能回答"会不会遗传给孩子"

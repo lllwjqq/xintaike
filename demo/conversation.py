@@ -24,7 +24,9 @@ GREET_RE = re.compile(r"^(你好|您好|哈喽|hello|hi|在吗|在不在|早上�
                       re.I)
 THANKS_RE = re.compile(r"(谢谢|感谢|多谢|谢了|辛苦了|麻烦你了)")
 IDENTITY_RE = re.compile(r"(你是谁|你叫什么|你是机器人|你是人吗|你是ai|你是人工智能|你是什么)")
-CAPABILITY_RE = re.compile(r"(你能做什么|你会什么|你能干什么|怎么用|有什么功能|能帮我做什么|你能帮)")
+CAPABILITY_RE = re.compile(
+    r"(你能做什么|你会什么|你能干什么|有什么功能|能帮我做什么|你能帮|"
+    r"怎么用这个|怎么使用这个|^怎么用[啊吗呢?？。.]*$)")
 ACK_RE = re.compile(r"^(嗯|哦|噢|好的|好|行|可以|知道了|明白|收到|ok|okay)[啊呀哈~！!。.？?]*$", re.I)
 OFFTOPIC_RE = re.compile(r"(天气|股票|基金|彩票|新闻|足球|篮球|电影|游戏|吃饭了吗|星座|讲个笑话|写首诗|翻译|写代码)")
 

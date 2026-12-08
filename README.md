@@ -93,7 +93,16 @@ HTTP 交互类（需先启动服务）：`test_conversation_http.py`、`test_e2e
 python scripts\survey_new_reports.py         # 只看解析：通过率、字段、告警、异常清单
 python scripts\regression_real_reports.py    # 解析 + 每份报告 6~9 个标准问题的回答规范检查
 python scripts\quality_audit.py              # 输出质量内检：稳定性(3 次)、自洽性、多轮、可读性
+python scripts\test_question_variants.py     # 问法变体覆盖：20 意图 × 5 条口语化问法
 ```
+
+问法变体口径（`test_question_variants.py`）：
+- **意图识别准确率**：变体命中的预设意图是否等于期望意图（规则 + 模型分类）
+- **规则直中率**：由规则命中、不调用模型的比例（越低越依赖模型，延迟/成本越高）
+- **端到端一致率**：变体回答的 answer_type/template 是否与标准问法一致
+- **依据完整率**：可溯源回答是否都带原文引文
+
+当前基线（100 条变体）：意图识别 **100%**、端到端一致 **100%**、依据完整 **100%**、规则直中 **67%**。
 
 质量内检口径（`quality_audit.py`）：
 - **稳定性**：同一问题重复 3 次，回答类型/模板/数字/结论词必须完全一致
