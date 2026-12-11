@@ -167,8 +167,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_static(p[len("/static/"):])
             elif p == "/api/report_pdf":
                 return self.handle_report_pdf()
-            elif p == "/api/population_record":
-                return self.handle_population_record()
             elif p == "/api/health":
                 self.send_json({"ok": True, "llm": llm.status(),
                                 "db": _db_stats(),
@@ -192,10 +190,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self.handle_interpret()
             if p == "/api/chat":
                 return self.handle_chat()
-            if p == "/api/population_check":
-                return self.handle_population_check()
-            if p == "/api/population":
-                return self.handle_population_submit()
             self.send_json({"ok": False, "error": "NOT_FOUND"}, 404)
         except PayloadTooLarge:
             self.send_json({"ok": False, "error": "PAYLOAD_TOO_LARGE",
@@ -218,7 +212,6 @@ class Handler(BaseHTTPRequestHandler):
         rid = load_report(ir, path.name, path)
         self.send_json({"ok": True, "report_id": rid, "preview": ir["preview"],
                         "product": ir["product"], "warnings": ir["warnings"],
-                        "need_population": bool(engine.population_required(ir)),
                         "stats": _stats(ir)})
 
     def handle_upload(self):
@@ -250,76 +243,18 @@ class Handler(BaseHTTPRequestHandler):
         rid = load_report(ir, name, path)
         self.send_json({"ok": True, "report_id": rid, "preview": ir["preview"],
                         "product": ir["product"], "warnings": ir["warnings"],
-                        "need_population": bool(engine.population_required(ir)),
                         "stats": _stats(ir)})
-
-    def handle_population_check(self):
-        """返回 A 类产品的"适用人群确认"卡片（B 类不校验）。"""
-        body = json_body(self)
-        rec = REPORTS.get(body.get("report_id"))
-        if not rec:
-            return self.send_json({"ok": False, "error": "REPORT_NOT_FOUND"}, 404)
-        env = engine.population_check(rec["ir"])
-        if not env:
-            return self.send_json({"ok": True, "need_population": False})
-        self.send_json({"ok": True, "need_population": True, "envelope": env})
-
-    def handle_population_submit(self):
-        """记录用户申报，判定是否属于适用人群；不适用返回官方通用回复。"""
-        body = json_body(self)
-        rec = REPORTS.get(body.get("report_id"))
-        if not rec:
-            return self.send_json({"ok": False, "error": "REPORT_NOT_FOUND"}, 404)
-        ir = rec["ir"]
-        required = engine.population_required(ir)
-        if not required:
-            return self.send_json({"ok": True, "path": "interpret",
-                                   "need_population": False})
-        allowed = set(required) | {"uncertain"}
-        selected = [s for s in (body.get("conditions") or []) if s in allowed]
-        applicable = engine.population_applicable(ir, selected)
-        record = {
-            "required": required,
-            "selected": selected,
-            "result": "applicable" if applicable else "mismatch",
-            "at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        pop = rec.setdefault("population", {"history": []})
-        pop["history"].append(record)
-        pop["result"] = record["result"]
-        if applicable:
-            return self.send_json({"ok": True, "path": "interpret",
-                                   "record": record})
-        env = engine.enrich_evidence(engine.population_mismatch(ir), ir)
-        self.send_json({"ok": True, "path": "mismatch", "envelope": env,
-                        "record": record})
 
     def handle_interpret(self):
         body = json_body(self)
         rec = REPORTS.get(body.get("report_id"))
         if not rec:
             return self.send_json({"ok": False, "error": "REPORT_NOT_FOUND"}, 404)
-        # A 类产品必须先通过适用人群确认（2026-12-04 客户反馈）
-        if engine.population_required(rec["ir"]):
-            if (rec.get("population") or {}).get("result") != "applicable":
-                return self.send_json(
-                    {"ok": False, "error": "POPULATION_NOT_CONFIRMED",
-                     "message": "请先确认是否属于本产品的适用人群。"}, 409)
         env = conversation.with_opening(engine.interpret(rec["ir"]), rec["ir"])
         env = engine.enrich_evidence(env, rec["ir"])
         env["trace"]["llm"] = llm.status()
         self.send_json({"ok": True, "envelope": env,
                         "chips": engine.chips_for(rec["ir"])})
-
-    def handle_population_record(self):
-        """审计用：返回该报告的适用人群申报记录（时间/勾选/结果）。"""
-        from urllib.parse import parse_qs, urlparse
-        qs = parse_qs(urlparse(self.path).query)
-        rid = (qs.get("report_id") or [""])[0]
-        rec = REPORTS.get(rid)
-        if not rec:
-            return self.send_json({"ok": False, "error": "REPORT_NOT_FOUND"}, 404)
-        self.send_json({"ok": True, "population": rec.get("population") or {}})
 
     def handle_report_pdf(self):
         """返回报告 PDF；带 anchors 时生成"已高亮依据"的副本，便于在长页面定位。"""
@@ -344,11 +279,6 @@ class Handler(BaseHTTPRequestHandler):
         rec = REPORTS.get(body.get("report_id"))
         if not rec:
             return self.send_json({"ok": False, "error": "REPORT_NOT_FOUND"}, 404)
-        # 不适用人群：只读终止，不再回答任何追问
-        if (rec.get("population") or {}).get("result") == "mismatch":
-            return self.send_json(
-                {"ok": False, "error": "POPULATION_MISMATCH",
-                 "message": "本报告不适用于您，解读已终止。"}, 409)
         q = (body.get("question") or "").strip()
         if not q:
             return self.send_json({"ok": False, "error": "EMPTY_QUESTION"}, 400)
