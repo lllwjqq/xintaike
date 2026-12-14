@@ -3,6 +3,7 @@
 import re
 
 import copy_texts
+import intervention
 import llm
 from enums import (
     DISCLAIMER, HINT_BY_LABEL, QUOTE_FOLLOWUP, RISK_INTENSITY,
@@ -122,7 +123,8 @@ def _envelope(answer_type, template, product, blocks, evidence, safety=None, tra
 
 # ---------------------------------------------------------------- 依据（溯源）
 SOURCE_NAMES = {"report": "报告原文", "db": "药物基因数据库",
-                "audited": "心泰科审定话术", "lexicon": "术语说明", "rule": "回答规则"}
+                "audited": "心泰科审定话术", "lexicon": "术语说明",
+                "intervention": "分层干预表", "rule": "回答规则"}
 
 BASIS_NOTES = {
     "refusal": "本回答没有引用报告内容：这个问题涉及具体用药或诊断，超出报告解读范围，"
@@ -314,9 +316,26 @@ def enrich_evidence(env, ir):
             quote = next((t[2] for t in TERMS if t[1] == label), "")
             title = "术语说明"
             locator = "术语词表"
+        elif st == "intervention":
+            # 分层干预表：ref = 分层干预表#产品#模块key#档位
+            parts = ref.split("#")
+            code = parts[1] if len(parts) > 1 else ""
+            key = parts[2] if len(parts) > 2 else ""
+            level = parts[3] if len(parts) > 3 else ""
+            mod = intervention.get_module(code, key)
+            title = "心泰科《分层干预表》"
+            if mod:
+                locator = (f"{mod.get('sheet') or intervention.sheet_title(code)}"
+                           f" · {mod['title']} · {level}")
+                quote = (mod.get("levels") or {}).get(level, "")
+                if mod.get("modifier"):
+                    quote = quote.rstrip("。") + "；条件提示（原文）：" + mod["modifier"]
+            else:
+                locator = "分层干预表"
 
         e["kind"] = {"report": "report", "drug_gene_db": "db",
-                     "audited_copy": "audited", "report_template": "lexicon"}.get(st, "rule")
+                     "audited_copy": "audited", "report_template": "lexicon",
+                     "intervention": "intervention"}.get(st, "rule")
         e["source"] = SOURCE_NAMES.get(e["kind"], "依据")
         e["title"] = e.get("title") or title
         e["locator"] = locator
@@ -390,6 +409,13 @@ A_ONE_LINE = {
     "A3": "您的心梗遗传风险为【重度增强】，需要比一般人更重视血压、血糖、血脂。",
 }
 
+# G 列（智能体输出边界）要求：报告首段必须同时出现"不是诊断"和"需结合临床风险"
+A_FIRST_NOTE = "（这不是诊断，需结合临床风险综合判断。）"
+
+
+def _a_one_line(code):
+    return A_ONE_LINE.get(code, "报告的风险档位未识别，建议咨询医生。") + A_FIRST_NOTE
+
 
 def interpret_a(ir):
     r = ir["a"]["risk"]
@@ -397,7 +423,7 @@ def interpret_a(ir):
     evidence, blocks = [], []
     evidence.append({"id": "E1", "level": "sentence", "source_type": "report",
                      "ref": f"{ir['product']['code']}#p{r['page']}#PRS评估结果"})
-    blocks.append(_block("one_line", text=A_ONE_LINE.get(code, "报告的风险档位未识别，建议咨询医生。"),
+    blocks.append(_block("one_line", text=_a_one_line(code),
                         evidence_refs=["E1"]))
     blocks.append(_block("risk_card", data={
         "risk_level": level, "risk_level_code": code,
@@ -610,7 +636,8 @@ def risk_basis_answer(ir, prefix=None):
         text = (f"本检测依托多基因风险评分（PRS）模型，对心肌梗死相关的多个基因位点进行整合分析，"
                 f"计算得出您的多基因风险评分属于{level}风险等级。")
     blocks = list(prefix or [])
-    blocks.append(_block("notice", text=text))
+    blocks.append(_block("notice",
+                         text="这不是诊断，需结合临床风险综合判断。" + text))
     blocks.append(_block("risk_card", data={
         "risk_level": r["level"], "risk_level_code": r["code"],
         "risk_coefficient": r["coefficient"], "risk_ratio": r["ratio"],
@@ -753,6 +780,10 @@ def recheck_answer(ir, prefix=None):
                              text="具体多久一次，请医生结合您的情况定。"))
     else:
         blocks.append(_block("one_line", text="报告里没有单独的复查建议，具体请听医生的。"))
+    # 补充：分层干预表 · 随访安排（按报告风险档位，F 条件提示原文输出）
+    sup, evidence = _intervention_supplement(
+        ir, intervention.fixed_modules(ir["product"]["code"], ["followup"]), evidence)
+    blocks.extend(sup)
     blocks.append(_disclaimer())
     return _envelope("report_qa", "recheck_v1", ir["product"], blocks, evidence,
                      {"hit_rules": [], "disclaimer": DISCLAIMER,
@@ -1048,8 +1079,9 @@ def _report_advice(ir, q):
     return []
 
 
-def answer(ir, question, history=None):
+def answer(ir, question, history=None, context=None):
     q = (question or "").strip()
+    ctx = (context or question or "").strip()
     prefix = []
     if EMOTION_RE.search(q):
         prefix.append(_emotion_block(ir))
@@ -1073,6 +1105,11 @@ def answer(ir, question, history=None):
     # 多久复查一次 → 报告里的复查/筛查建议
     if RECHECK_RE.search(q):
         return recheck_answer(ir, prefix)
+
+    # A 类：问到具体干预措施 → 参考《分层干预表》补充（沿用现有回答类型；不询问用户条件）
+    mods = intervention_modules(ir, ctx)
+    if mods:
+        return intervention_answer(ir, mods, prefix)
 
     drug = find_drug(ir, q)
 
@@ -1175,7 +1212,7 @@ def answer(ir, question, history=None):
 
     # 该注意什么 / 怎么管理 → 报告里的建议
     if ATTENTION_RE.search(q):
-        return _advice_answer(ir, prefix)
+        return _advice_answer(ir, prefix, ctx)
 
     # 风险系数（审定话术 + 本次报告具体数值，保证"回答了您这份报告"）
     if "风险系数" in q:
@@ -1232,6 +1269,11 @@ def answer(ir, question, history=None):
         if tips:
             blocks.append(_block("action_list", group="general", label="通用健康常识",
                                  items=[{"text": t} for t in tips]))
+        # 补充：分层干预表（按问题命中的模块，按报告风险档位取原文）
+        if ir["product"]["class"] == "A":
+            sup, evidence = _intervention_supplement(
+                ir, intervention.find_modules(ir["product"]["code"], ctx), evidence)
+            blocks.extend(sup)
         blocks.append(_block("followup_hint", text="这些是一般性常识，具体到您个人请听医生的。"))
         blocks.append(_disclaimer())
         return _envelope("general_health", "general_health_v1", ir["product"], blocks, evidence,
@@ -1281,7 +1323,88 @@ def _comfort_answer(ir, prefix):
                       "dose_policy_applied": False, "quote_mode": "none"})
 
 
-def _advice_answer(ir, prefix):
+def _intervention_supplement(ir, modules, evidence):
+    """把《分层干预表》按当前风险档位作为补充块追加（C/D/E 原文 + F 条件提示原文）。
+
+    不新增回答类型：只返回可追加到现有回答里的 blocks / 追加后的 evidence。
+    G 列是给智能体的输出边界，不整段展示，仅由本函数与测试落实其约束。
+    """
+    if not modules or ir["product"]["class"] != "A":
+        return [], evidence
+    code = ir["product"]["code"]
+    level = (ir.get("a", {}).get("risk") or {}).get("level") or ""
+    blocks = []
+    base = len(evidence)
+    added = 0
+    for mod in modules:
+        text = (mod.get("levels") or {}).get(level, "")
+        if not text:
+            continue
+        eid = f"E{base + added + 1}"
+        evidence.append({"id": eid, "level": "sentence",
+                         "source_type": "intervention",
+                         "ref": (f"分层干预表#{mod.get('product', code)}"
+                                 f"#{mod['key']}#{level}")})
+        blocks.append(_block("notice", text=f"【{mod['title']}】{text}",
+                             evidence_refs=[eid]))
+        if mod.get("modifier"):
+            blocks.append(_block("notice", text=f"条件提示（原文）：{mod['modifier']}"))
+        added += 1
+    if not added:
+        return [], evidence
+    med = any(m.get("med") for m in modules)
+    lead = _block("notice",
+                  text="补充：心泰科分层干预参考（按您这份报告的风险档位，供与医生沟通时参考）")
+    tail = ("以上为参考信息，具体检查、用药与调整请以医生意见为准，不要自行调整药物。"
+            if med else
+            "以上为参考信息，具体请结合您的实际情况，以医生意见为准。")
+    return [lead] + blocks + [_block("followup_hint", text=tail)], evidence
+
+
+def intervention_answer(ir, modules, prefix=None):
+    """用户问到具体干预措施 → 《分层干预表》补充回答（沿用 report_qa / advice_v1，不新增类型）。"""
+    blocks = list(prefix or [])
+    evidence = []
+    blocks.append(_block("one_line",
+                         text="关于这项管理措施，报告里没有写具体内容，我按心泰科《分层干预表》补充参考："))
+    sup, evidence = _intervention_supplement(ir, modules, evidence)
+    blocks.extend(sup)
+    blocks.append(_disclaimer())
+    return _envelope("report_qa", "advice_v1", ir["product"], blocks, evidence,
+                     {"hit_rules": [], "disclaimer": DISCLAIMER,
+                      "dose_policy_applied": False, "quote_mode": "none"})
+
+
+# 明确指向"药物/检查类干预"的词：即使句中有"吃/血压"等通用词，也优先参考分层干预表
+_INTERVENTION_SPECIFIC = (
+    "阿司匹林", "抗血小板", "氯吡格雷", "抗凝", "房颤", "心衰", "支架", "PCI",
+    "他汀", "降脂药", "降脂针", "降压药", "降糖药", "胰岛素", "二甲双胍",
+    "SGLT2", "GLP-1", "螺内酯", "MRA", "β", "倍他乐克", "华法林", "利伐沙班",
+    "达比加群")
+
+
+def intervention_modules(ir, q):
+    """A 类问题命中《分层干预表》模块时返回模块列表；否则 None。
+
+    与现有路由互斥：剂量/长期用药/必然患病/诊断/风险成因/注意什么/风险系数 仍走各自既有回答。
+    """
+    if not q or (ir.get("product") or {}).get("class") != "A":
+        return None
+    if (DECISION_RE.search(q) or LONGTERM_RE.search(q)
+            or INEVITABLE_RE.search(q) or DIAGNOSIS_RE.search(q)
+            or (RISK_BASIS_RE.search(q) and RISK_WORD_RE.search(q))
+            or ATTENTION_RE.search(q) or "风险系数" in q):
+        return None
+    mods = intervention.find_modules(ir["product"]["code"], q)
+    if not mods:
+        return None
+    specific = any(k in q for k in _INTERVENTION_SPECIFIC)
+    if specific or not HEALTH_RE.search(q):
+        return mods
+    return None
+
+
+def _advice_answer(ir, prefix, q=None):
     blocks = list(prefix)
     evidence, items = [], []
     if ir["product"]["class"] == "A":
@@ -1295,6 +1418,15 @@ def _advice_answer(ir, prefix):
             if sub:
                 blocks.append(_block("action_list", group=key, label=label,
                                      items=sub, evidence_refs=[eid]))
+        # 补充：分层干预表（默认四模块 + 问题命中的其他模块，如"放过支架"+近期事件）
+        mods = intervention.fixed_modules(ir["product"]["code"], intervention.ADVICE_MODULES)
+        seen = {m["key"] for m in mods}
+        for m in intervention.find_modules(ir["product"]["code"], q or ""):
+            if m["key"] not in seen:
+                mods.append(m)
+                seen.add(m["key"])
+        sup, evidence = _intervention_supplement(ir, mods, evidence)
+        blocks.extend(sup)
         blocks.insert(0, _block("one_line", text="报告给了四组建议，我按您的情况挑重点说："))
     else:
         urgent = [d for cat in ir["b"]["categories"] for d in cat["drugs"]

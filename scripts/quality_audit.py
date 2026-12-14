@@ -164,16 +164,19 @@ for ir, qs in TURNS:
             if b.get("type") not in OUR_TYPES:
                 continue
             all_text.extend(texts({"blocks": [b], "evidence": []}))
-joined = "".join(all_text)
-sents = [s for s in re.split(r"[。！？；]", joined) if len(s.strip()) >= 4]
+joined = "\n".join(all_text)
+sents = [s for s in re.split(r"[。！？；\n]", joined) if len(s.strip()) >= 4]
 avg = sum(len(s) for s in sents) / max(1, len(sents))
 long_n = sum(1 for s in sents if len(s) > 45)
+long_samples = [s.strip()[:60] for s in sents if len(s) > 45][:3]
 stiff_n = sum(joined.count(w) for w in STIFF)
 print(f"  我方生成: 句子数={len(sents)} 平均句长={avg:.1f} 字 超长句(>45)={long_n} 生硬词={stiff_n}")
+for s in long_samples:
+    print(f"    超长句: {s}")
 if avg > 30:
     warn(f"可读性: 我方生成平均句长偏长 {avg:.1f}")
 if long_n:
-    warn(f"可读性: 我方生成有 {long_n} 个超长句")
+    warn(f"可读性: 我方生成有 {long_n} 个超长句: {' / '.join(long_samples)}")
 if stiff_n > max(3, len(sents) * 0.3):
     warn(f"可读性: 生硬词偏多 {stiff_n} 次")
 

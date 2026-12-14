@@ -9,7 +9,7 @@ A = pdf_parse.parse_report(next(ROOT.rglob('三高人群心肌梗死多基因风
 B = pdf_parse.parse_report(next(ROOT.rglob('心脑血管个体化用药基因检测（全面版）.pdf')))
 
 fails = 0
-NEED_QUOTE = {"report", "db", "audited", "lexicon"}
+NEED_QUOTE = {"report", "db", "audited", "lexicon", "intervention"}
 
 
 def check(cond, label, detail=""):

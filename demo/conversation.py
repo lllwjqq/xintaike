@@ -372,21 +372,30 @@ def converse(ir, sess, question):
 
     q2, note = resolve_pronoun(ir, main, sess)
 
-    hit = presets.match(ir, q2)
     preset_id = None
-    if hit:
-        intent, slots, source = hit
-        canonical = presets.canonical_question(ir, intent, slots)
-        if canonical:
-            preset_id = intent["id"]
-            env = engine.answer(ir, canonical)
-            env["trace"]["preset"] = preset_id
-            env["trace"]["preset_source"] = source
-            env["trace"]["canonical_question"] = canonical
+    # A 类：具体干预措施先走《分层干预表》补充（避免被泛化的预设误吞，如"吃阿司匹林"）
+    env = None
+    mods = engine.intervention_modules(ir, q2)
+    if mods:
+        env = engine.intervention_answer(ir, mods)
+        env["trace"]["preset"] = "intervention"
+        env["trace"]["preset_source"] = "rule"
+        env["trace"]["canonical_question"] = q2
+    if env is None:
+        hit = presets.match(ir, q2)
+        if hit:
+            intent, slots, source = hit
+            canonical = presets.canonical_question(ir, intent, slots)
+            if canonical:
+                preset_id = intent["id"]
+                env = engine.answer(ir, canonical, context=q2)
+                env["trace"]["preset"] = preset_id
+                env["trace"]["preset_source"] = source
+                env["trace"]["canonical_question"] = canonical
+            else:
+                env = engine.answer(ir, q2)
         else:
             env = engine.answer(ir, q2)
-    else:
-        env = engine.answer(ir, q2)
 
     # 含糊问句：没有命中任何预设、又落到兜底拒答 → 反问一次
     hit_rules = (env.get("safety") or {}).get("hit_rules") or []

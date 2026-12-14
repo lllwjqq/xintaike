@@ -314,6 +314,7 @@ const SOURCE_CLASS = {
   "药物基因数据库": "src-db",
   "心泰科审定话术": "src-audited",
   "术语说明": "src-lexicon",
+  "分层干预表": "src-intervention",
 };
 
 function openPdf(el) {
