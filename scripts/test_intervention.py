@@ -137,6 +137,9 @@ env = q(A, "我该怎么吃药")
 check(env["answer_type"] == "refusal", "剂量问题仍走拒答")
 env = q(A, "我胸口疼得厉害")
 check(env["answer_type"] == "emergency_redirect", "急症仍走急症提示")
+env = q(A, "我有点焦虑")
+check(env["answer_type"] == "report_qa" and env["template"] == "comfort_v1",
+      "情绪问题仍走安抚回答（不被'烟酒睡眠心理'吞走）", f"{env['answer_type']}/{env['template']}")
 env = q(A, "阿司匹林吃多少")
 check(env["answer_type"] == "refusal", "阿司匹林剂量仍不答", env["answer_type"])
 # B 类不受影响

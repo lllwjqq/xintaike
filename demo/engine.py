@@ -1390,7 +1390,8 @@ def intervention_modules(ir, q):
     """
     if not q or (ir.get("product") or {}).get("class") != "A":
         return None
-    if (DECISION_RE.search(q) or LONGTERM_RE.search(q)
+    if (EMOTION_RE.search(q)                      # 情绪类仍走安抚回答（"我有点焦虑"不应被"烟酒睡眠心理"吞走）
+            or DECISION_RE.search(q) or LONGTERM_RE.search(q)
             or INEVITABLE_RE.search(q) or DIAGNOSIS_RE.search(q)
             or (RISK_BASIS_RE.search(q) and RISK_WORD_RE.search(q))
             or ATTENTION_RE.search(q) or "风险系数" in q):
