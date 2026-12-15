@@ -17,6 +17,11 @@ import threading
 
 from openpyxl import load_workbook
 
+try:
+    from intervention_user_copy import USER_COPY
+except Exception:  # 用户版文案缺失时退回表格原文
+    USER_COPY = {}
+
 _ROOT = pathlib.Path(__file__).parent.parent
 _XLSX = _ROOT / "分层干预表格201612.xlsx"
 
@@ -247,3 +252,19 @@ def fixed_modules(code, keys):
     if not d:
         return []
     return [m for m in (_lookup(code, k) for k in keys) if m]
+
+
+def user_view(code, key, level):
+    """返回面向用户的口语版：{title, text, hint}；无改写时退回表格原文。"""
+    mod = get_module(code, key)
+    if not mod:
+        return {"title": key, "text": "", "hint": ""}
+    copy = USER_COPY.get((code, key))
+    if copy:
+        lv = copy.get("levels") or {}
+        return {"title": copy.get("title") or mod["title"],
+                "text": lv.get(level) or (mod.get("levels") or {}).get(level, ""),
+                "hint": copy.get("hint") or mod.get("modifier") or ""}
+    return {"title": mod["title"],
+            "text": (mod.get("levels") or {}).get(level, ""),
+            "hint": mod.get("modifier") or ""}

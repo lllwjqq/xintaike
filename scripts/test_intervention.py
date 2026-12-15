@@ -59,15 +59,35 @@ for code in ("A_SANGAO", "A_T2DM_CHD"):
     no_mod = [m["key"] for m in mods if not (m.get("modifier") or "").strip()]
     check(not no_mod, f"{code} F 条件提示齐全", str(no_mod))
 
-print("\n== 2. 条件提示按原文输出（不询问用户条件） ==")
+print("\n== 2. 用户口语版 + 条件提示（不询问用户条件） ==")
 env = q(A, "我血压要控制到多少？")
-mod = intervention.get_module("A_SANGAO", "bp_target")
 lv = A["a"]["risk"]["level"]
+uv = intervention.user_view("A_SANGAO", "bp_target", lv)
 check(has_supp(env), "健康类问题补充了分层干预")
-check(any(mod["levels"][lv][:12] in t for t in notice_texts(env)),
-      "血压目标取当前风险档位文案", f"档位={lv}")
-check(any(mod["modifier"][:14] in t for t in notice_texts(env)),
-      "F 条件提示以提示形式输出原文")
+check(any(uv["text"][:12] in t for t in notice_texts(env)),
+      "血压目标取当前风险档位（用户版）", f"档位={lv}")
+check(any(uv["hint"][:14] in t for t in notice_texts(env)),
+      "F 条件修正以'小提示'口语版输出")
+all_nt = " ".join(notice_texts(env))
+check("条件提示（原文）" not in all_nt and "智能体" not in all_nt,
+      "不再输出表格原文/指示语")
+
+# 用户版改写覆盖：38 模块 × 3 档 + 提示都有人话，且不含给智能体的指示语
+BAD_META = ("强调仍需", "不能表述为", "项目流程", "禁止话术", "智能体输出", "核对是否")
+miss_copy, bad_meta = [], []
+for code in ("A_SANGAO", "A_T2DM_CHD"):
+    for mod in intervention.modules_for(code):
+        for lv2 in intervention.LEVELS:
+            v = intervention.user_view(code, mod["key"], lv2)
+            if not (v["text"] or "").strip():
+                miss_copy.append(f"{code}:{mod['key']}:{lv2}")
+            for w in BAD_META:
+                if w in (v["text"] or "") or w in (v["hint"] or ""):
+                    bad_meta.append(f"{code}:{mod['key']}:{lv2}:{w}")
+        if not (intervention.user_view(code, mod["key"], intervention.LEVELS[0])["hint"] or "").strip():
+            miss_copy.append(f"{code}:{mod['key']}:hint")
+check(not miss_copy, "用户版改写覆盖全部模块/档位/提示", str(miss_copy[:5]))
+check(not bad_meta, "用户版不含给智能体的指示语", str(bad_meta[:5]))
 
 print("\n== 3. 融入既有回答（不新增回答类型） ==")
 env = q(A, "我平时该注意什么？")
@@ -77,8 +97,8 @@ check(has_supp(env), "建议回答后追加分层干预补充")
 env = q(A, "多久复查一次？")
 check(env["answer_type"] == "report_qa" and env["template"] == "recheck_v1",
       "复查回答类型不变", f"{env['answer_type']}/{env['template']}")
-check(has_supp(env) and any("随访安排" in t for t in notice_texts(env)),
-      "复查回答补充'随访安排'")
+check(has_supp(env) and any("【多久复查一次】" in t for t in notice_texts(env)),
+      "复查回答补充'随访安排'（用户版标题）")
 env = q(A, "我能吃什么？能运动吗？")
 check(env["answer_type"] == "general_health" and env["template"] == "general_health_v1",
       "健康科普回答类型不变", f"{env['answer_type']}/{env['template']}")
@@ -86,12 +106,12 @@ check(has_supp(env), "健康科普回答追加分层干预补充")
 
 print("\n== 4. 干预问题路由（A 类两个产品） ==")
 CASES_A = [
-    ("我能吃阿司匹林吗", "antiplatelet", "抗血小板"),
-    ("我该吃他汀吗", "lipid_med", "降脂治疗与复查"),
-    ("我该查眼底吗", "eye_foot", "眼底与足部"),
-    ("LDL 要降到多少", "ldl_no_ascvd", "LDL-C目标"),
-    ("我血糖高怎么办", "glucose_target", "血糖目标"),
-    ("我该吃降压药吗", "bp_med", "降压方案核查"),
+    ("我能吃阿司匹林吗", "antiplatelet", "阿司匹林这类抗血小板药"),
+    ("我该吃他汀吗", "lipid_med", "降脂药和复查"),
+    ("我该查眼底吗", "eye_foot", "眼底和脚要查什么"),
+    ("LDL 要降到多少", "ldl_no_ascvd", "血脂（LDL-C）要控制到多少"),
+    ("我血糖高怎么办", "glucose_target", "血糖要控制到多少"),
+    ("我该吃降压药吗", "bp_med", "降压药怎么用"),
 ]
 for text, key, title in CASES_A:
     env = q(A, text)
@@ -105,12 +125,12 @@ for text, key, title in CASES_A:
           f"[三高] {text} 依据完整", (evs[0].get("locator") if evs else "无"))
 
 CASES_C = [
-    ("我放过支架，平时要注意什么", "近期事件与症状"),
-    ("房颤要抗凝吗", "抗栓：合并房颤等"),
-    ("心衰怎么监测", "心衰监测"),
-    ("我该吃 SGLT2 吗", "心肾获益降糖药"),
-    ("LDL 要降到多少", "LDL-C目标"),
-    ("我该查眼底吗", "眼底与足部"),
+    ("我放过支架，平时要注意什么", "得过心梗 / 放过支架后"),
+    ("房颤要抗凝吗", "房颤等需要抗凝的情况"),
+    ("心衰怎么监测", "心衰怎么监测"),
+    ("我该吃 SGLT2 吗", "对心肾有好处的降糖药"),
+    ("LDL 要降到多少", "血脂（LDL-C）要控制到多少"),
+    ("我该查眼底吗", "眼底和脚要查什么"),
 ]
 for text, title in CASES_C:
     env = q(C, text)
@@ -119,10 +139,10 @@ for text, title in CASES_C:
 
 print("\n== 5. 档位取值正确（轻/中/重各自取对应列） ==")
 for lv_name, key in (("轻度增强", "bp_target"), ("中度增强", "bp_target"), ("重度增强", "bp_target")):
-    mod = intervention.get_module("A_SANGAO", key)
     env = q(A, "我血压要控制到多少？")
-    check(any(mod["levels"][A["a"]["risk"]["level"]][:10] in t for t in notice_texts(env)),
-          f"当前档位 {A['a']['risk']['level']} 文案命中")
+    uv2 = intervention.user_view("A_SANGAO", key, A["a"]["risk"]["level"])
+    check(any(uv2["text"][:10] in t for t in notice_texts(env)),
+          f"当前档位 {A['a']['risk']['level']} 用户版文案命中")
 
 print("\n== 6. 边界与兼容 ==")
 # G 列：首段必须同时出现"不是诊断"和"需结合临床风险"
@@ -147,5 +167,17 @@ env = q(B, "我平时该注意什么？")
 check(not has_supp(env) and not inter_ev(env), "B 类不追加分层干预")
 env = q(B, "我能吃阿司匹林吗")
 check(not inter_ev(env), "B 类阿司匹林问题不触发分层干预")
+
+# 糖冠表 G 列：首段明确"冠心病的管理目标主要由临床病情决定"
+cf = engine.interpret(C)["blocks"][0].get("text", "")
+check("冠心病的管理目标主要由临床病情决定" in cf, "糖冠解读首段含 G 列额外要求")
+cb = q(C, "为什么我是中度增强风险")["blocks"][0].get("text", "")
+check("冠心病的管理目标主要由临床病情决定" in cb, "糖冠风险成因首段含 G 列额外要求")
+# 用药类模块收尾提示 + 不含 G 列禁止话术
+env = q(A, "我能吃阿司匹林吗")
+tail = " ".join(b.get("text", "") for b in env["blocks"] if b.get("type") == "followup_hint")
+alltxt = " ".join(b.get("text", "") for b in env["blocks"])
+check("不要自行调整药物" in tail, "用药类模块含遵医嘱收尾")
+check("先吃阿司匹林预防" not in alltxt, "不含 G 列禁止话术")
 
 print("\nfailures:", fails)

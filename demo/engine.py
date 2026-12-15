@@ -323,13 +323,14 @@ def enrich_evidence(env, ir):
             key = parts[2] if len(parts) > 2 else ""
             level = parts[3] if len(parts) > 3 else ""
             mod = intervention.get_module(code, key)
-            title = "心泰科《分层干预表》"
+            title = "心泰科《分层干预表》（用户版）"
             if mod:
                 locator = (f"{mod.get('sheet') or intervention.sheet_title(code)}"
                            f" · {mod['title']} · {level}")
-                quote = (mod.get("levels") or {}).get(level, "")
-                if mod.get("modifier"):
-                    quote = quote.rstrip("。") + "；条件提示（原文）：" + mod["modifier"]
+                uv = intervention.user_view(mod.get("product", code), mod["key"], level)
+                quote = uv.get("text", "")
+                if uv.get("hint"):
+                    quote = quote.rstrip("。") + "；小提示：" + uv["hint"]
             else:
                 locator = "分层干预表"
 
@@ -413,8 +414,12 @@ A_ONE_LINE = {
 A_FIRST_NOTE = "（这不是诊断，需结合临床风险综合判断。）"
 
 
-def _a_one_line(code):
-    return A_ONE_LINE.get(code, "报告的风险档位未识别，建议咨询医生。") + A_FIRST_NOTE
+def _a_one_line(code, product_code=None):
+    text = A_ONE_LINE.get(code, "报告的风险档位未识别，建议咨询医生。")
+    if product_code == "A_T2DM_CHD":
+        # 糖冠表 G 列：首段明确"冠心病管理目标主要由临床病情决定"
+        return text + "（这不是诊断，需结合临床风险综合判断；冠心病的管理目标主要由临床病情决定。）"
+    return text + A_FIRST_NOTE
 
 
 def interpret_a(ir):
@@ -423,7 +428,7 @@ def interpret_a(ir):
     evidence, blocks = [], []
     evidence.append({"id": "E1", "level": "sentence", "source_type": "report",
                      "ref": f"{ir['product']['code']}#p{r['page']}#PRS评估结果"})
-    blocks.append(_block("one_line", text=_a_one_line(code),
+    blocks.append(_block("one_line", text=_a_one_line(code, ir["product"]["code"]),
                         evidence_refs=["E1"]))
     blocks.append(_block("risk_card", data={
         "risk_level": level, "risk_level_code": code,
@@ -636,8 +641,10 @@ def risk_basis_answer(ir, prefix=None):
         text = (f"本检测依托多基因风险评分（PRS）模型，对心肌梗死相关的多个基因位点进行整合分析，"
                 f"计算得出您的多基因风险评分属于{level}风险等级。")
     blocks = list(prefix or [])
-    blocks.append(_block("notice",
-                         text="这不是诊断，需结合临床风险综合判断。" + text))
+    lead_note = "这不是诊断，需结合临床风险综合判断。"
+    if ir["product"]["code"] == "A_T2DM_CHD":
+        lead_note = "这不是诊断，需结合临床风险综合判断；冠心病的管理目标主要由临床病情决定。"
+    blocks.append(_block("notice", text=lead_note + text))
     blocks.append(_block("risk_card", data={
         "risk_level": r["level"], "risk_level_code": r["code"],
         "risk_coefficient": r["coefficient"], "risk_ratio": r["ratio"],
@@ -1324,7 +1331,7 @@ def _comfort_answer(ir, prefix):
 
 
 def _intervention_supplement(ir, modules, evidence):
-    """把《分层干预表》按当前风险档位作为补充块追加（C/D/E 原文 + F 条件提示原文）。
+    """把《分层干预表》按当前风险档位作为补充块追加（用户口语版：档位要点 + 小提示）。
 
     不新增回答类型：只返回可追加到现有回答里的 blocks / 追加后的 evidence。
     G 列是给智能体的输出边界，不整段展示，仅由本函数与测试落实其约束。
@@ -1337,18 +1344,19 @@ def _intervention_supplement(ir, modules, evidence):
     base = len(evidence)
     added = 0
     for mod in modules:
-        text = (mod.get("levels") or {}).get(level, "")
+        product = mod.get("product", code)
+        uv = intervention.user_view(product, mod["key"], level)
+        text = uv.get("text") or ""
         if not text:
             continue
         eid = f"E{base + added + 1}"
         evidence.append({"id": eid, "level": "sentence",
                          "source_type": "intervention",
-                         "ref": (f"分层干预表#{mod.get('product', code)}"
-                                 f"#{mod['key']}#{level}")})
-        blocks.append(_block("notice", text=f"【{mod['title']}】{text}",
+                         "ref": f"分层干预表#{product}#{mod['key']}#{level}"})
+        blocks.append(_block("notice", text=f"【{uv['title']}】{text}",
                              evidence_refs=[eid]))
-        if mod.get("modifier"):
-            blocks.append(_block("notice", text=f"条件提示（原文）：{mod['modifier']}"))
+        if uv.get("hint"):
+            blocks.append(_block("notice", text=f"小提示：{uv['hint']}"))
         added += 1
     if not added:
         return [], evidence
@@ -1380,7 +1388,9 @@ _INTERVENTION_SPECIFIC = (
     "阿司匹林", "抗血小板", "氯吡格雷", "抗凝", "房颤", "心衰", "支架", "PCI",
     "他汀", "降脂药", "降脂针", "降压药", "降糖药", "胰岛素", "二甲双胍",
     "SGLT2", "GLP-1", "螺内酯", "MRA", "β", "倍他乐克", "华法林", "利伐沙班",
-    "达比加群")
+    "达比加群",
+    # 明确问"目标值/控制到多少"时，直接给对应模块（不要被泛化的"该注意什么"预设吞走）
+    "控制到多少", "降到多少", "控制到", "目标", "多少算正常", "正常范围")
 
 
 def intervention_modules(ir, q):
