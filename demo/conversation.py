@@ -338,7 +338,11 @@ def _all_drugs_by_name(env, question):
 def opening_block(ir):
     if ir["product"]["class"] == "A":
         level = ir["a"]["risk"]["level"] or "未识别"
-        text = f"报告我看完了：心梗遗传风险是【{level}】。有不明白的地方，直接问我。"
+        # 分层干预表 G 列：报告首段须同时出现"不是诊断"与"需结合临床风险"
+        note = "这不是诊断，需结合临床风险综合判断"
+        if ir["product"]["code"] == "A_T2DM_CHD":
+            note += "；冠心病的管理目标主要由临床病情决定"
+        text = f"报告我看完了：心梗遗传风险是【{level}】。{note}。有不明白的地方，直接问我。"
     else:
         c = ir["b"]["counts"]
         text = (f"报告我看完了：共 {c['total']} 种药，其中 {c['H3']} 种提示谨慎用药。"
