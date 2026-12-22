@@ -89,7 +89,7 @@ ROUTES = {
         ("weight_diet", ["体重", "饮食", "减肥", "腰围", "BMI", "肥胖", "忌口",
                          "吃盐", "盐", "吃什么", "怎么吃"]),
         ("exercise", ["运动", "锻炼", "散步", "跑步", "久坐", "有氧", "游泳", "健身"]),
-        ("lifestyle", ["烟", "酒", "睡眠", "焦虑", "打鼾", "情绪", "熬夜", "心理", "失眠"]),
+        ("lifestyle", ["烟", "酒", "睡眠", "睡不好", "焦虑", "打鼾", "情绪", "熬夜", "心理", "失眠"]),
         ("clinical_risk", ["总体风险", "临床风险", "China-PAR", "ASCVD",
                            "10年风险", "心血管风险", "整体风险", "风险有多高"]),
     ],
@@ -117,7 +117,7 @@ ROUTES = {
         ("imaging_non_pci", ["CTA", "冠脉CT", "冠脉造影", "造影", "颈动脉", "超声",
                              "心电图", "负荷", "影像", "冠脉检查", "彩超"]),
         ("rehab", ["康复", "运动", "锻炼"]),
-        ("nutrition", ["体重", "睡眠", "饮食", "烟", "酒", "减肥", "营养", "打鼾"]),
+        ("nutrition", ["体重", "睡眠", "睡不好", "饮食", "烟", "酒", "减肥", "营养", "打鼾"]),
         ("clinical_risk", ["总体风险", "临床风险", "China-PAR", "ASCVD",
                            "10年风险", "心血管风险", "整体风险"]),
         # 糖冠表未单列"眼底与足部""基础检查"，命中时回退用三高表的同模块（见 _lookup）
@@ -135,8 +135,18 @@ MED_KEYS = {"antiplatelet", "lipid_med", "glucose_med", "bp_med", "bp_med_hr",
             "beta_mra", "cardiorenal_glucose", "antithrombotic_no_ac",
             "antithrombotic_af", "bp_med", "glucose_med"}
 
-# 默认补充：用户问"平时该注意什么"时附带的模块
+# 默认补充：用户问"平时该注意什么"时附带的模块（按产品取本表自己的模块）
 ADVICE_MODULES = ["weight_diet", "exercise", "lifestyle", "followup"]
+ADVICE_BY_PRODUCT = {
+    "A_SANGAO": ["weight_diet", "exercise", "lifestyle", "followup"],
+    # 糖冠表对应模块：营养体重与睡眠 / 心脏康复与运动 / 随访安排
+    "A_T2DM_CHD": ["nutrition", "rehab", "followup"],
+}
+
+
+def advice_modules(code):
+    """「我平时该注意什么」默认补充的模块（按产品选本表模块，避免跨表回退）。"""
+    return ADVICE_BY_PRODUCT.get(code, ADVICE_MODULES)
 
 
 def _norm_title(title):

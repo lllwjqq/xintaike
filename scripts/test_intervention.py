@@ -104,6 +104,19 @@ check(env["answer_type"] == "general_health" and env["template"] == "general_hea
       "健康科普回答类型不变", f"{env['answer_type']}/{env['template']}")
 check(has_supp(env), "健康科普回答追加分层干预补充")
 
+# 默认补充模块按产品取本表（糖冠用"营养、体重和睡眠 / 心脏康复与运动 / 多久复查一次"）
+env = q(C, "我平时该注意什么？")
+nt_c = " ".join(notice_texts(env))
+check("【营养、体重和睡眠】" in nt_c and "【心脏康复与运动】" in nt_c,
+      "糖冠建议补充本表默认模块")
+check("【体重和饮食】" not in nt_c, "糖冠不跨表回退三高默认模块")
+env = q(A, "我最近睡不好")
+check(any("烟、酒、睡眠和心情" in t for t in notice_texts(env)),
+      "三高『睡不好』命中烟酒睡眠模块")
+env = q(C, "我最近睡不好")
+check(any("营养、体重和睡眠" in t for t in notice_texts(env)),
+      "糖冠『睡不好』命中营养体重睡眠模块")
+
 print("\n== 4. 干预问题路由（A 类两个产品） ==")
 CASES_A = [
     ("我能吃阿司匹林吗", "antiplatelet", "阿司匹林这类抗血小板药"),

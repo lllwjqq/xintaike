@@ -1429,8 +1429,9 @@ def _advice_answer(ir, prefix, q=None):
             if sub:
                 blocks.append(_block("action_list", group=key, label=label,
                                      items=sub, evidence_refs=[eid]))
-        # 补充：分层干预表（默认四模块 + 问题命中的其他模块，如"放过支架"+近期事件）
-        mods = intervention.fixed_modules(ir["product"]["code"], intervention.ADVICE_MODULES)
+        # 补充：分层干预表（按产品取本表默认模块 + 问题命中的其他模块，如"放过支架"+近期事件）
+        mods = intervention.fixed_modules(ir["product"]["code"],
+                                          intervention.advice_modules(ir["product"]["code"]))
         seen = {m["key"] for m in mods}
         for m in intervention.find_modules(ir["product"]["code"], q or ""):
             if m["key"] not in seen:
