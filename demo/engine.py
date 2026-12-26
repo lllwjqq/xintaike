@@ -1330,7 +1330,7 @@ def _comfort_answer(ir, prefix):
                       "dose_policy_applied": False, "quote_mode": "none"})
 
 
-def _intervention_supplement(ir, modules, evidence):
+def _intervention_supplement(ir, modules, evidence, with_lead=True):
     """把《分层干预表》按当前风险档位作为补充块追加（用户口语版：档位要点 + 小提示）。
 
     不新增回答类型：只返回可追加到现有回答里的 blocks / 追加后的 evidence。
@@ -1361,21 +1361,20 @@ def _intervention_supplement(ir, modules, evidence):
     if not added:
         return [], evidence
     med = any(m.get("med") for m in modules)
-    lead = _block("notice",
-                  text="补充：心泰科分层干预参考（按您这份报告的风险档位，供与医生沟通时参考）")
     tail = ("以上为参考信息，具体检查、用药与调整请以医生意见为准，不要自行调整药物。"
             if med else
             "以上为参考信息，具体请结合您的实际情况，以医生意见为准。")
-    return [lead] + blocks + [_block("followup_hint", text=tail)], evidence
+    head = [_block("notice", text="另外补充几点建议：")] if with_lead else []
+    return head + blocks + [_block("followup_hint", text=tail)], evidence
 
 
 def intervention_answer(ir, modules, prefix=None):
-    """用户问到具体干预措施 → 《分层干预表》补充回答（沿用 report_qa / advice_v1，不新增类型）。"""
+    """用户问到具体干预措施 → 直接给出管理建议（沿用 report_qa / advice_v1，不新增类型）。"""
     blocks = list(prefix or [])
     evidence = []
     blocks.append(_block("one_line",
-                         text="关于这项管理措施，报告里没有写具体内容，我按心泰科《分层干预表》补充参考："))
-    sup, evidence = _intervention_supplement(ir, modules, evidence)
+                         text="关于您问的这项管理措施，可以这样参考："))
+    sup, evidence = _intervention_supplement(ir, modules, evidence, with_lead=False)
     blocks.extend(sup)
     blocks.append(_disclaimer())
     return _envelope("report_qa", "advice_v1", ir["product"], blocks, evidence,

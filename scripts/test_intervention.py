@@ -36,8 +36,9 @@ def q(ir, text, sess=None):
 
 
 def has_supp(env):
-    return any(b.get("type") == "notice" and "分层干预参考" in (b.get("text") or "")
-               for b in env["blocks"])
+    """是否包含分层干预补充块（用户口语版模块以「【标题】」开头，不再提表格来源）。"""
+    return any((b.get("text") or "").startswith("【") for b in env["blocks"]
+               if b.get("type") == "notice")
 
 
 def notice_texts(env):
@@ -71,6 +72,12 @@ check(any(uv["hint"][:14] in t for t in notice_texts(env)),
 all_nt = " ".join(notice_texts(env))
 check("条件提示（原文）" not in all_nt and "智能体" not in all_nt,
       "不再输出表格原文/指示语")
+# 回答正文不再提"分层干预表/心泰科"（直接回答）
+env_ans = q(A, "我血压要控制到多少？")
+ans_text = " ".join(b.get("text", "") for b in env_ans["blocks"]
+                    if b.get("type") != "disclaimer")
+check("分层干预" not in ans_text and "心泰科" not in ans_text,
+      "回答正文不提表格来源，直接回答", ans_text[:50])
 
 # 用户版改写覆盖：38 模块 × 3 档 + 提示都有人话，且不含给智能体的指示语
 BAD_META = ("强调仍需", "不能表述为", "项目流程", "禁止话术", "智能体输出", "核对是否")
